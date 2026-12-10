@@ -8,7 +8,9 @@
 //  - Close to the rider, a real-time shadow map adds crisp shadows for the rider,
 //    trees, lift towers and buildings.
 //  - Far forest is painted on the ground; near forest is 3D trees on shaded snow.
-//  - Distance haze (fog) lets you see right across the valley.
+//  - Air: distant mountains fade into blue haze. The haze is thicker low in the
+//    valley than up high, and thicker for blue light than red, as real air is.
+//  - Beyond the ski area, the real surrounding mountains (backdrop.js).
 import * as THREE from '../vendor/three.module.min.js';
 
 // ---------- Quality ----------
@@ -17,8 +19,8 @@ const want = new URLSearchParams(location.search).get('gfx');
 const phone = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
 export const LOW = want ? want === 'low' : phone;
 export const QUALITY = LOW
-  ? { pixelRatio: 1.5, viewDistance: 6000, haze: 0.00026, shadowSize: 1024, shadowReach: 60, maxTrees: 9000 }
-  : { pixelRatio: 2, viewDistance: 14000, haze: 0.00013, shadowSize: 2048, shadowReach: 95, maxTrees: 14000 };
+  ? { pixelRatio: 1.5, viewDistance: 6000, shadowSize: 1024, shadowReach: 60, maxTrees: 9000, backdropStep: 2 }
+  : { pixelRatio: 2, viewDistance: 14000, shadowSize: 2048, shadowReach: 95, maxTrees: 14000, backdropStep: 1 };
 
 // ---------- The sun ----------
 // Direction towards the sun. x = east, y = up, z = south: a mid-morning winter
@@ -74,14 +76,92 @@ function noiseTexture(size = 256) {
 let _noise = null;
 const noise = () => (_noise ||= noiseTexture());
 
+// ---------- Air ----------
+// Light from a far-off slope is partly scattered away on its way to you, and
+// sunlit air adds its own glow in its place. How much depends on how much air
+// is in the way: a lot along the valley floor, much less from summit to summit.
+// Two kinds of air, each thinning with height:
+//   - the air itself (scale height 8 km), which scatters blue far more than red,
+//     so distant ridges turn blue;
+//   - fine haze (scale height 1.5 km), which dims all colours alike and glows
+//     around the sun.
+// The same sums colour the sky's horizon, so far mountains melt into it.
+// The earth's curve is also here: things sink by distance² / 2R, so the far
+// ranges drop below the horizon as they really do.
+export const EARTH = 6371000 * 1.15;   // radius, with the usual allowance for light bending in air
+const lin = c => new THREE.Color(c);   // three.js stores colours as linear light
+const glsl = v => `vec3(${v.x.toFixed(5)}, ${v.y.toFixed(5)}, ${v.z.toFixed(5)})`;
+function airGLSL(base) {
+  const h = lin(HAZE);
+  return `
+    const vec3 AIR_SUN = ${glsl(SUN)};
+    const vec3 AIR_HORIZON = vec3(${h.r.toFixed(4)}, ${h.g.toFixed(4)}, ${h.b.toFixed(4)});
+    const float AIR_BASE = ${base.toFixed(1)};          // game height 0, in metres above the sea
+    const float AIR_EARTH = ${EARTH.toFixed(0)}.0;
+    const vec3 AIR_RAYLEIGH = vec3(5.8e-6, 13.5e-6, 33.1e-6);   // per metre at sea level
+    const float AIR_MIE = 6.0e-5;
+    // Colour of the glowing air looking in direction dir: brighter towards the sun.
+    vec3 airLight(vec3 dir) {
+      float s = max(dot(dir, AIR_SUN), 0.0);
+      return AIR_HORIZON * (1.0 + vec3(0.55, 0.45, 0.32) * (0.9 * pow(s, 5.0) + 0.7 * pow(s, 40.0)));
+    }
+    // Metres of sea-level-thick air between two heights, d metres apart.
+    float airDepth(float h0, float h1, float d, float scale) {
+      float a = exp(-h0 / scale), dh = h1 - h0;
+      return abs(dh) < 1.0 ? d * a : d * scale * (a - exp(-h1 / scale)) / dh;
+    }
+    // ray: from the eye to the thing seen, in world metres.
+    vec3 airApply(vec3 col, vec3 ray, float thickness) {
+      float d = length(ray);
+      vec3 dir = ray / max(d, 0.001);
+      float h0 = max(cameraPosition.y + AIR_BASE, 0.0);
+      float h1 = max(h0 + ray.y + d * d / (2.0 * AIR_EARTH), 0.0);   // its real height, before the curve
+      vec3 tauR = AIR_RAYLEIGH * airDepth(h0, h1, d, 8000.0) * thickness;
+      float tauM = AIR_MIE * airDepth(h0, h1, d, 1500.0) * thickness;
+      vec3 tau = tauR + tauM, t = exp(-tau);
+      // Haze glows white-grey, brightest around the sun; the air itself glows blue.
+      float s = max(dot(dir, AIR_SUN), 0.0);
+      vec3 mie = vec3(0.74, 0.77, 0.80) * (0.8 + 1.6 * pow(s, 8.0));
+      vec3 glow = (tauR * mix(airLight(dir), vec3(0.62, 0.68, 0.76), 0.3) + tauM * mie) / max(tau, vec3(1e-6));
+      return col * t + glow * (1.0 - t);
+    }`;
+}
+// three.js builds every material's shader from shared pieces ("chunks"). Its
+// fog chunks are swapped here for the air above, so everything with fog on
+// (snow, trees, lifts, the backdrop) is seen through the same air. Call once,
+// before anything is drawn. scene.fog must be a FogExp2; its density scales the air.
+export function installAir(base) {
+  const C = THREE.ShaderChunk, air = airGLSL(base);
+  C.fog_pars_vertex = '#ifdef USE_FOG\n varying vec3 vAirRay;\n#endif';
+  C.fog_vertex = '#ifdef USE_FOG\n vAirRay = transpose(mat3(viewMatrix)) * mvPosition.xyz;\n#endif';
+  C.fog_pars_fragment = `#ifdef USE_FOG\n varying vec3 vAirRay; uniform vec3 fogColor; uniform float fogDensity;\n${air}\n#endif`;
+  C.fog_fragment = '';
+  // Air is added before tone mapping, in real light units, like the sky.
+  if (!C.tonemapping_fragment.includes('airApply')) {
+    C.tonemapping_fragment = '#ifdef USE_FOG\n gl_FragColor.rgb = airApply(gl_FragColor.rgb, vAirRay, fogDensity);\n#endif\n' + C.tonemapping_fragment;
+  }
+  // The curve of the earth (not for the sun's shadow camera, which looks straight down its rays).
+  if (!C.project_vertex.includes('earthRay')) {
+    C.project_vertex = C.project_vertex.replace('gl_Position = projectionMatrix * mvPosition;', `
+      if (!isOrthographic) {
+        vec3 earthRay = transpose(mat3(viewMatrix)) * mvPosition.xyz;
+        mvPosition.xyz -= viewMatrix[1].xyz * (dot(earthRay.xz, earthRay.xz) / (2.0 * ${EARTH.toFixed(0)}.0));
+      }
+      gl_Position = projectionMatrix * mvPosition;`);
+  }
+  _air = air;
+}
+let _air = null;
+
 // ---------- Sky ----------
-// A dome around the camera: blue overhead fading to pale haze at the horizon,
-// the sun with its glow, thin drifting cloud, and far-off ranges.
+// A dome around the camera: blue overhead, fading to the glow of the air at the
+// horizon (the same colour the far mountains fade to), the sun, and thin
+// drifting cloud. Needs installAir() first.
 export function makeSky() {
   const mat = new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, fog: false,
+    side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
     uniforms: {
-      sunDir: { value: SUN }, haze: { value: HAZE }, noiseMap: { value: noise() }, time: { value: 0 },
+      sunDir: { value: SUN }, noiseMap: { value: noise() }, time: { value: 0 },
     },
     vertexShader: `
       varying vec3 vDir;
@@ -90,17 +170,18 @@ export function makeSky() {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: `
-      uniform vec3 sunDir; uniform vec3 haze; uniform sampler2D noiseMap; uniform float time;
+      uniform vec3 sunDir; uniform sampler2D noiseMap; uniform float time;
       varying vec3 vDir;
+      ${_air}
       void main() {
         vec3 d = normalize(vDir);
         float up = max(d.y, 0.0);
         float sd = max(dot(d, sunDir), 0.0);
-        // Blue deepens overhead and away from the sun.
+        // Blue deepens overhead and away from the sun; a pale band hugs the horizon.
         vec3 zenith = mix(vec3(0.07, 0.22, 0.58), vec3(0.13, 0.32, 0.68), sd);
-        vec3 col = mix(haze, zenith, pow(up, 0.55));
+        vec3 col = mix(airLight(d), zenith, pow(up, 0.5));
         // Sun: wide warm glow, tight glow, then the disc itself.
-        col += vec3(1.0, 0.86, 0.66) * (pow(sd, 6.0) * 0.10 + pow(sd, 60.0) * 0.25 + pow(sd, 900.0) * 1.2);
+        col += vec3(1.0, 0.86, 0.66) * (pow(sd, 60.0) * 0.25 + pow(sd, 900.0) * 1.2) * smoothstep(-0.05, 0.02, d.y);
         col += vec3(1.0, 0.97, 0.90) * smoothstep(0.99955, 0.9998, sd) * 30.0;
         // High thin cloud, drifting slowly.
         vec2 p = d.xz / (up + 0.22);
@@ -109,19 +190,6 @@ export function makeSky() {
         float cloud = smoothstep(0.50, 0.80, c) * smoothstep(0.03, 0.30, d.y) * 0.75;
         vec3 cloudCol = mix(vec3(0.80, 0.86, 0.95), vec3(1.0, 0.98, 0.94), smoothstep(0.55, 0.9, c) * 0.5 + pow(sd, 4.0) * 0.5);
         col = mix(col, cloudCol, cloud);
-        // Two layers of distant ranges on the horizon, paler the further away.
-        float az = atan(d.z, d.x) / 6.2831853;
-        float r1 = 0.004 + 0.034 * texture2D(noiseMap, vec2(az * 3.0, 0.31)).b + 0.012 * texture2D(noiseMap, vec2(az * 13.0, 0.77)).r;
-        float r2 = 0.0 + 0.022 * texture2D(noiseMap, vec2(az * 5.0, 0.63)).g + 0.009 * texture2D(noiseMap, vec2(az * 17.0, 0.12)).b;
-        r1 += 0.012 * abs(texture2D(noiseMap, vec2(az * 41.0, 0.45)).g - 0.5);   // jagged tops
-        r2 += 0.010 * abs(texture2D(noiseMap, vec2(az * 53.0, 0.85)).r - 0.5);
-        // Blue silhouettes, a little paler towards their tops.
-        vec3 far = mix(vec3(0.26, 0.37, 0.54), vec3(0.42, 0.53, 0.70), smoothstep(r1 - 0.03, r1, d.y));
-        col = mix(col, mix(far, haze, 0.55), smoothstep(r1 + 0.001, r1 - 0.001, d.y));
-        vec3 near = mix(vec3(0.15, 0.24, 0.38), vec3(0.28, 0.38, 0.54), smoothstep(r2 - 0.02, r2, d.y));
-        col = mix(col, mix(near, haze, 0.40), smoothstep(r2 + 0.001, r2 - 0.001, d.y));
-        // Below the horizon: valley haze.
-        col = mix(col, mix(vec3(0.15, 0.24, 0.38), haze, 0.62), smoothstep(0.004, -0.03, d.y));
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -216,12 +284,17 @@ function bakeGround(terrain) {
 }
 
 // ---------- The ground ----------
-// Snow, rock and far forest, lit by the sun with the baked shadows.
+// Snow, rock and far forest, lit by the sun with the baked shadows. Further
+// out, the colours come from a satellite photo of the mountain (once it has
+// loaded: see setPhoto), so far slopes show their real runs, glades and cliffs.
 export function groundMaterial(terrain) {
   const baked = bakeGround(terrain);
   const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const photo = { gPhoto: { value: noise() }, gPhotoMix: { value: 0 },
+    gPhotoSize: { value: new THREE.Vector2(terrain.W * terrain.cell, terrain.H * terrain.cell) } };
+  mat.userData.setPhoto = tex => { photo.gPhoto.value = tex; photo.gPhotoMix.value = 1; };
   mat.onBeforeCompile = sh => {
-    Object.assign(sh.uniforms, {
+    Object.assign(sh.uniforms, photo, {
       gA: { value: baked.a }, gB: { value: baked.b }, gSize: { value: baked.size },
       gNoise: { value: noise() }, gSun: { value: SUN },
     });
@@ -232,6 +305,7 @@ export function groundMaterial(terrain) {
       .replace('#include <common>', `#include <common>
         uniform sampler2D gA; uniform sampler2D gB; uniform sampler2D gNoise;
         uniform vec2 gSize; uniform vec3 gSun;
+        uniform sampler2D gPhoto; uniform float gPhotoMix; uniform vec2 gPhotoSize;
         varying vec3 vW;`)
       .replace('#include <map_fragment>', `
         vec2 gUv = vW.xz / gSize;
@@ -252,7 +326,10 @@ export function groundMaterial(terrain) {
         vec3 gStone = mix(vec3(0.10, 0.10, 0.11), vec3(0.30, 0.27, 0.24), gMid) * (0.65 + 0.7 * gFine);
         vec3 gTrees = mix(vec3(0.016, 0.038, 0.027), vec3(0.050, 0.082, 0.050), texture2D(gNoise, vW.xz / 17.0).g);
         gTrees = mix(gTrees, vec3(0.55, 0.60, 0.66), 0.05 + 0.14 * gBig);   // snow on the boughs
-        diffuseColor.rgb = mix(mix(gSnow, gStone, gRock), gTrees, gForest);`)
+        diffuseColor.rgb = mix(mix(gSnow, gStone, gRock), gTrees, gForest);
+        // Far away: the real colours from the satellite photo.
+        float gPhotoK = smoothstep(700.0, 2200.0, gDist) * gPhotoMix;
+        diffuseColor.rgb = mix(diffuseColor.rgb, texture2D(gPhoto, vW.xz / gPhotoSize).rgb, gPhotoK);`)
       .replace('#include <normal_fragment_maps>', `
         // Far away, use the baked facing (sharper than the coarse far mesh).
         vec3 gN = vec3(gLight.r * 2.0 - 1.0, 0.0, gLight.g * 2.0 - 1.0);

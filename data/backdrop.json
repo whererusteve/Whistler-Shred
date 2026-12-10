@@ -1,0 +1,17 @@
+{
+ "near": {
+  "x0": -15542.326799999999,
+  "z0": -15192.8256,
+  "step": 50,
+  "size": 40000
+ },
+ "far": {
+  "x0": -115542.3268,
+  "z0": -115192.8256,
+  "step": 1000,
+  "size": 240000
+ },
+ "lightScale": 2.0,
+ "earthRadius": 7326649.999999999,
+ "source": "Elevation: Mapzen Terrarium tiles (AWS Open Data). Colour: contains modified Copernicus Sentinel-2 data (19 April 2024)."
+}

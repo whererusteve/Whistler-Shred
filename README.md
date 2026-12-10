@@ -89,13 +89,22 @@ python3 -m http.server 8000
   The topo sheet has no forest cover over the ski area (a private parcel), so the satellite
   images are used for the forest.
 
+- **The mountains around the map** (`tools/build_backdrop.py`): the same elevation tiles, 40 km
+  around the map every 50 m and 240 km around it every 1 km, coloured from a cloud-free
+  Sentinel-2 image (19 April 2024). The satellite saw the real sun's light and shade, so the tool
+  measures that shading, divides it out, and lights the photo again with the game's own sun, so
+  far shadows fall the same way as the ski area's. Beyond 40 km, the colour comes from what the
+  photo shows at each height and steepness (snow line, forest, rock, water). It also saves the
+  ski area's own satellite photo, with the shading taken out, which the game blends in on far
+  slopes. If you move `SUN` in `js/gfx.js`, run this again.
+
 To rebuild: `python3 tools/build_course.py` (needs numpy and Pillow; the forest step also
 needs `rasterio`). Add a course to `COURSES` with a start and finish (the line is computed),
 a `trace` file of real lat/lon points, or `"mode": "free"` with drop-in spots.
 
 ## How it looks
 
-All of this lives in `js/gfx.js`:
+Most of this lives in `js/gfx.js`:
 
 - **Sun and shadows**: the sun sits in the south-east, like a winter mid-morning (`SUN`). When the
   mountain loads, the game works out for every 6 m patch of ground whether a ridge or the forest
@@ -104,8 +113,17 @@ All of this lives in `js/gfx.js`:
   for the rider, trees, lift towers and buildings.
 - **Snow**: fine grain and wind drifts up close, a soft sheen and sparkles towards the sun, blue
   shadows, bare rock on steep faces. Your board leaves a track.
-- **Distance**: you can see across the whole map (14 km; 6 km on phones) through thin blue haze,
-  under a sky with a sun, high cloud and far ranges.
+- **The real mountains around you** (`js/backdrop.js`): Blackcomb, Wedge, Black Tusk, the
+  Tantalus Range and every range out to the horizon, from real heights and a satellite photo
+  (see above), lit ahead of time so they cost little to draw. They're drawn first with a camera
+  that sees 400 km, then the ski area is drawn over them. Far slopes of the ski area itself
+  blend into the same satellite photo, so you see the real runs and glades across the valley.
+- **Air**: far slopes fade into the air the way real ones do. Thick haze along the valley floor,
+  clear air between summits; the air scatters blue more than red, so distant ridges turn blue,
+  and fine haze glows white around the sun. The horizon of the sky is the same colour the far
+  mountains fade to. The earth's curve is included too: a peak 100 km away sits about 700 m
+  lower than it would on a flat earth.
+- **Sky**: blue overhead, pale at the horizon, the sun with its glow, and high thin cloud.
 - **Trees**: tiered conifers with snow on the boughs, each a slightly different green.
 
 Phones get a lighter version automatically. Add `?gfx=low` or `?gfx=high` to the address to choose.
@@ -123,7 +141,8 @@ index.html          page, HUD, touch buttons
 css/game.css        look of the HUD and menus
 js/main.js          scene, camera, controls, game loop
 js/terrain.js       height lookups and the terrain mesh
-js/gfx.js           sun, shadows, sky, snow surface, spray and board track
+js/gfx.js           sun, shadows, air and haze, sky, snow surface, spray and board track
+js/backdrop.js      the real mountains around the map (data/backdrop*)
 js/course.js        stars, jumps, trees, gates (LAYOUT numbers at the top)
 js/buildings.js     Creekside and Kadenwood buildings from real footprints
 js/trees.js         the forest near the rider, from the satellite forest map (trees 16-33 m tall, like the real coastal forest)
@@ -133,6 +152,7 @@ js/rider.js         snowboard physics (PHYSICS numbers at the top) and how the r
 js/audio.js         synthesized sounds (no audio files)
 tools/build_course.py   real elevation data → course files
 tools/topo_contours.py  topo-map contours → tools/traces/whistler-contours.png
+tools/build_backdrop.py surrounding mountains and satellite colour → data/backdrop*, data/whistler-photo.jpg
 vendor/             three.js r170 (MIT licence)
 ```
 
