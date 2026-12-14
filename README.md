@@ -98,6 +98,17 @@ python3 -m http.server 8000
   ski area's own satellite photo, with the shading taken out, which the game blends in on far
   slopes. If you move `SUN` in `js/gfx.js`, run this again.
 
+- **Small-scale terrain** (`js/detail.js`): the topo sheet's contours are 20 m apart, so rolls,
+  knolls and bumps smaller than about 25 m aren't in the height map, and runs rode flat. Where
+  there's lidar (a laser survey from the air, 1 m detail), its fine detail is added from
+  `tools/build_lidar.py`. So far that's Creekside base, from a 2017 LidarBC survey. Lidar keeps
+  only features under about 100 m across; the broad shape stays locked to the contours.
+  Everywhere else the game adds believable detail of its own: rolls 16-64 m across (bigger on
+  steeper ground), small bumps where it's too steep to groom and on rock, and deeper unpacked
+  snow in the forest than on the runs, so run edges bank. It's smoothed away around lift
+  stations, buildings and jumps. More lidar drops straight in: run `build_lidar.py` with every
+  file you have.
+
 To rebuild: `python3 tools/build_course.py` (needs numpy and Pillow; the forest step also
 needs `rasterio`). Add a course to `COURSES` with a start and finish (the line is computed),
 a `trace` file of real lat/lon points, or `"mode": "free"` with drop-in spots.
@@ -111,6 +122,10 @@ Most of this lives in `js/gfx.js`:
   blocks the sun there, so bowls, gullies and tree-lined runs get real shadows at no cost while
   you ride. Close to the rider (95 m, or 60 m on phones) a live shadow map adds crisp shadows
   for the rider, trees, lift towers and buildings.
+- **Ground near you**: a fine mesh (points 1.5 m apart, 2 m on phones, 380 m across) follows
+  the rider and carries the small-scale rolls and bumps. The graphics card works out its shape
+  from the same sums the physics uses, so you ride exactly what you see. Further out, the
+  bigger rolls are part of the normal 12 m terrain.
 - **Snow**: fine grain and wind drifts up close, a soft sheen and sparkles towards the sun, blue
   shadows, bare rock on steep faces. Your board leaves a track.
 - **The real mountains around you** (`js/backdrop.js`): Blackcomb, Wedge, Black Tusk, the
@@ -141,6 +156,7 @@ index.html          page, HUD, touch buttons
 css/game.css        look of the HUD and menus
 js/main.js          scene, camera, controls, game loop
 js/terrain.js       height lookups and the terrain mesh
+js/detail.js        small-scale rolls, bumps and lidar detail (for physics and drawing)
 js/gfx.js           sun, shadows, air and haze, sky, snow surface, spray and board track
 js/backdrop.js      the real mountains around the map (data/backdrop*)
 js/course.js        stars, jumps, trees, gates (LAYOUT numbers at the top)
@@ -152,6 +168,7 @@ js/rider.js         snowboard physics (PHYSICS numbers at the top) and how the r
 js/audio.js         synthesized sounds (no audio files)
 tools/build_course.py   real elevation data → course files
 tools/topo_contours.py  topo-map contours → tools/traces/whistler-contours.png
+tools/build_lidar.py    lidar survey files → data/whistler-lidar.png (fine ground detail)
 tools/build_backdrop.py surrounding mountains and satellite colour → data/backdrop*, data/whistler-photo.jpg
 vendor/             three.js r170 (MIT licence)
 ```

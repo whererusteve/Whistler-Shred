@@ -1,6 +1,7 @@
 // The mountain: loads the real elevation grid and answers "how high is the
 // snow here?" for the physics, and builds the 3D mesh you see.
 import * as THREE from '../vendor/three.module.min.js';
+import { Detail } from './detail.js';
 
 async function loadPixels(url) {
   const blob = await fetch(url).then(r => { if (!r.ok) throw new Error(url); return r.blob(); });
@@ -15,9 +16,12 @@ async function loadPixels(url) {
 export async function loadTerrain(id) {
   const meta = await fetch(`data/${id}.json`).then(r => r.json());
   // Several courses share one mountain's height map (and forest map).
-  const [hm, fm] = await Promise.all([
+  const [hm, fm, lidar] = await Promise.all([
     loadPixels(`data/${meta.terrain || id}.png`),
     meta.forest ? loadPixels(`data/${meta.forest}.png`) : null,
+    // Real lidar detail, where there is some (tools/build_lidar.py).
+    meta.lidar ? Promise.all([fetch(`data/${meta.lidar}.json`).then(r => r.json()), loadPixels(`data/${meta.lidar}.png`)])
+      .then(([m, img]) => ({ meta: m, px: img.px })) : null,
   ]);
   // Heights are packed in the PNG's red (high byte) and green (low byte).
   const raw = new Uint16Array(hm.w * hm.h);
@@ -28,6 +32,7 @@ export async function loadTerrain(id) {
     for (let i = 0; i < f.length; i++) f[i] = fm.px[i * 4];
     t.setForest(f, fm.w, fm.h);
   }
+  t.addDetail(lidar);
   return t;
 }
 
@@ -40,10 +45,50 @@ export class Terrain {
     this.base = meta.minElevation; // game height 0 = lowest point on the map
     this.h = new Float32Array(raw.length);
     for (let i = 0; i < raw.length; i++) this.h[i] = raw[i] * meta.heightScale - this.base;
+    this.h0 = this.h.slice();   // the plain heights, before small-scale detail
     this.sizeX = (this.W - 1) * this.cell;
     this.sizeZ = (this.H - 1) * this.cell;
     this.bumps = []; // jumps and other shapes added on top of the snow
     this.forest = null;
+  }
+
+  // Small-scale detail (detail.js). Its share that the 12 m grid can show is
+  // added into the grid itself (h = h0 + dv), so the far mountain has its rolls too.
+  addDetail(lidar) {
+    this.detail = new Detail(this, lidar);
+    this.dv = new Float32Array(this.h.length);
+    this.updateDetail(0, 0, this.sizeX, this.sizeZ);
+  }
+
+  updateDetail(x0, z0, x1, z1) {
+    const { W, H, cell } = this;
+    const i0 = Math.max(0, Math.floor(x0 / cell)), i1 = Math.min(W - 1, Math.ceil(x1 / cell));
+    const j0 = Math.max(0, Math.floor(z0 / cell)), j1 = Math.min(H - 1, Math.ceil(z1 / cell));
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const k = j * W + i;
+        this.dv[k] = this.detail.at(i * cell, j * cell);
+        this.h[k] = this.h0[k] + this.dv[k];
+      }
+    }
+    if (this.detail.textures) this.detail.textures.dv.needsUpdate = true;
+  }
+
+  // Smooth the made-up detail away around (x, z): lift stations, buildings, jumps.
+  calm(x, z, r) {
+    if (!this.detail) return;
+    const a = this.detail.calm(x, z, r);
+    this.updateDetail(a.x0, a.z0, a.x1, a.z1);
+  }
+
+  // The plain 12 m terrain, smoothly blended.
+  plainSmooth(x, z) {
+    const gx = Math.min(Math.max(x / this.cell, 0), this.W - 1.0001);
+    const gz = Math.min(Math.max(z / this.cell, 0), this.H - 1.0001);
+    const i = Math.floor(gx), j = Math.floor(gz), fx = gx - i, fz = gz - j, W = this.W, h = this.h0;
+    const a = h[j * W + i] + (h[j * W + i + 1] - h[j * W + i]) * fx;
+    const b = h[(j + 1) * W + i] + (h[(j + 1) * W + i + 1] - h[(j + 1) * W + i]) * fx;
+    return a + (b - a) * fz;
   }
 
   // Forest map: twice the resolution of the height grid, 0 = open, 255 = forest.
@@ -69,16 +114,17 @@ export class Terrain {
     return this.h[j * this.W + i];
   }
 
-  // Height of the snow surface exactly as drawn (two triangles per cell).
+  // Height of the snow surface: the 12 m grid as drawn far away (two triangles
+  // per cell), plus the small-scale detail, as drawn near the rider.
   terrainHeight(x, z) {
     const gx = Math.min(Math.max(x / this.cell, 0), this.W - 1.0001);
     const gz = Math.min(Math.max(z / this.cell, 0), this.H - 1.0001);
     const i = Math.floor(gx), j = Math.floor(gz);
-    const fx = gx - i, fz = gz - j;
-    const h00 = this.at(i, j), h10 = this.at(i + 1, j);
-    const h01 = this.at(i, j + 1), h11 = this.at(i + 1, j + 1);
-    if (fx + fz <= 1) return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
-    return h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
+    const fx = gx - i, fz = gz - j, W = this.W, h = this.h0, k = j * W + i;
+    const h00 = h[k], h10 = h[k + 1], h01 = h[k + W], h11 = h[k + W + 1];
+    const base = fx + fz <= 1 ? h00 + (h10 - h00) * fx + (h01 - h00) * fz
+      : h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
+    return this.detail ? base + this.detail.at(x, z) : base;
   }
 
   // Smoothly blended height, used for slope direction so the board
@@ -120,10 +166,22 @@ export class Terrain {
       const dz = this.groundHeight(x, z + e) - this.groundHeight(x, z - e);
       return out.set(-dx, 2 * e, -dz).normalize();
     }
+    // The big slope from the smoothly blended grid (so the board doesn't twitch at
+    // every triangle edge), plus the small-scale detail measured over 1.5 m.
     const e = this.cell * 0.5;
-    const dx = this.smoothHeight(x + e, z) - this.smoothHeight(x - e, z);
-    const dz = this.smoothHeight(x, z + e) - this.smoothHeight(x, z - e);
-    return out.set(-dx, 2 * e, -dz).normalize();
+    let gx = (this.plainSmooth(x + e, z) - this.plainSmooth(x - e, z)) / (2 * e);
+    let gz = (this.plainSmooth(x, z + e) - this.plainSmooth(x, z - e)) / (2 * e);
+    if (this.detail) {
+      const d = 0.75, D = this.detail;
+      gx += (D.at(x + d, z) - D.at(x - d, z)) / (2 * d);
+      gz += (D.at(x, z + d) - D.at(x, z - d)) / (2 * d);
+    }
+    return out.set(-gx, 1, -gz).normalize();
+  }
+
+  // The detail's textures and GLSL, for drawing the ground near the rider.
+  detailGPU() {
+    return this.detail.gpu(this.h0, this.dv, this.W, this.H);
   }
 
   slopeDegrees(x, z) {
