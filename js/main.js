@@ -5,7 +5,8 @@ import { buildCourse } from './course.js';
 import { Rider } from './rider.js';
 import { Sound } from './audio.js';
 import { COLORS, BOARDS, loadOutfit, saveOutfit } from './outfit.js';
-import { QUALITY, HAZE, makeSky, makeLights, groundMaterial, shadows, Spray, Trail } from './gfx.js';
+import { QUALITY, installAir, makeSky, makeLights, groundMaterial, shadows, Spray, Trail } from './gfx.js';
+import { Backdrop } from './backdrop.js';
 
 // Pick a run with #peak-to-creek or ?course=peak-to-creek; free ride by default.
 const COURSE_ID = location.hash.slice(1) || new URLSearchParams(location.search).get('course') || 'freeride';
@@ -18,10 +19,11 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, QUALITY.pixelRatio));
 // Film-like response to bright light: sunlit snow stays detailed instead of going flat white.
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
+renderer.autoClear = false;   // two passes a frame: the far mountains, then the ski area
 const scene = new THREE.Scene();
-scene.background = HAZE;
-// Thin haze: far slopes fade to blue-grey, as they do on a clear day.
-scene.fog = new THREE.FogExp2(HAZE, QUALITY.haze);
+// Distant slopes fade into the air (see installAir in gfx.js). The density
+// scales how thick the air is: 1 = a clear spring day.
+scene.fog = new THREE.FogExp2(0xffffff, 1);
 const camera = new THREE.PerspectiveCamera(55, 1, 0.3, QUALITY.viewDistance);
 const lights = makeLights(scene, renderer);
 
@@ -34,8 +36,7 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 
-const sky = makeSky();
-scene.add(sky);
+let sky, backdrop;   // made once the mountain is known (see init)
 
 // ---------- Controls ----------
 const keys = new Set();
@@ -564,6 +565,9 @@ function frame(now) {
   updateStars(t);
   if (game.state === 'locker') lockerCamera(t); else updateCamera(dt);
   updateHud();
+  renderer.clear();
+  backdrop.render(renderer, camera);
+  renderer.clearDepth();
   renderer.render(scene, camera);
 }
 
@@ -639,11 +643,19 @@ async function init() {
     $('loading').textContent = 'Could not load the mountain. If you opened the file directly, run it from a web server (see README).';
     throw err;
   }
+  installAir(terrain.base);
+  sky = makeSky();
+  backdrop = new Backdrop(sky, scene.fog);
   $('course-name').textContent = terrain.meta.name;
   const pick = $('course-pick');
   pick.value = COURSE_ID;
   pick.addEventListener('change', () => { location.hash = pick.value; location.reload(); });
-  scene.add(terrain.buildMesh(groundMaterial(terrain)));
+  const ground = groundMaterial(terrain);
+  scene.add(terrain.buildMesh(ground));
+  // The surrounding mountains load alongside; the game can start without them.
+  const surroundings = backdrop.load(terrain, renderer)
+    .then(tex => ground.userData.setPhoto(tex))
+    .catch(err => console.warn('No backdrop:', err));
   const before = scene.children.length;
   course = buildCourse(terrain, scene);
   // Buildings, lifts, jumps and gates cast and catch shadows. Trees set up their
@@ -666,6 +678,7 @@ async function init() {
   buildLocker();
   buildMinimap();
   restart();
+  await surroundings;
   game.state = 'intro';
   $('loading').hidden = true;
   $('drop').disabled = false;
