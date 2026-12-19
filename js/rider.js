@@ -24,6 +24,8 @@ export const PHYSICS = {
   carveDrag: 0.06,      // speed lost to the snow in a hard carve (share of the turning force)
   align: 2.5,           // how quickly the nose swings back to the direction of travel when you let go
   turnSlow: 2.4,        // pivoting the board with your feet at low speed (radians/s)
+  slideAlign: 4,        // in a slide (e.g. an off-line landing), how fast the nose swings back to where you're going
+  slidePivot: 2,        // ... and how much faster steering can help it round (radians/s)
   push: 3,              // skating push on flats (m/s²)
   ollie: 2.6,           // basic jump pop (m/s): about 0.35 m off the snow, like a real ollie
   ollieCharged: 1.6,    // extra pop when held: up to about 0.9 m, a strong ollie
@@ -154,6 +156,15 @@ export class Rider {
         // the side; otherwise carry on the way it's sliding, or stop heelside (facing downhill).
         const way = steer || (Math.abs(vs) > 0.4 ? Math.sign(vs) : toeRight ? -1 : 1);
         this.yaw -= THREE.MathUtils.clamp((way * 1.4 - slip) * 6, -5, 5) * dt;
+      } else if (!this.locked) {
+        // Sliding sideways (an off-line landing, or the tail washing out). The
+        // drag of a skidding board swings the nose back to where you're going,
+        // and steering can help it round, never hold it sideways. Once the edge
+        // bites, a held key carves you that way. (Before, a key still held from a
+        // spin could keep the board stuck sideways for as long as you held it.)
+        this.yaw += slip * P.slideAlign * Math.min(1, speed / 4) * dt;
+        const pivot = -steer * P.slidePivot * B.turn;
+        if (pivot * slip > 0) this.yaw += pivot * dt;
       } else {
         // An edged board follows its sidecut: tighter the further it's tipped, and
         // no tighter than the edge can hold at this speed. At walking pace you pivot it with your feet.

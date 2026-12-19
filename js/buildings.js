@@ -93,6 +93,9 @@ export function buildBuildings(terrain, scene) {
     let s = 0;
     for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; s += (q[0] - p[0]) * (q[1] + p[1]); }
     if (s < 0) pts = pts.slice().reverse();
+    // Buildings sit on levelled ground.
+    const mx = pts.reduce((a, p) => a + p[0], 0) / pts.length, mz = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+    terrain.calm(mx, mz, Math.max(...pts.map(p => Math.hypot(p[0] - mx, p[1] - mz))) + 8);
     const ground = pts.map(p => terrain.terrainHeight(p[0], p[1]));
     const base = Math.min(...ground) - 1.5;
     const top = ground.reduce((a, c) => a + c, 0) / ground.length + heightFor(b.area, rand);

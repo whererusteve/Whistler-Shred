@@ -19,8 +19,8 @@ const want = new URLSearchParams(location.search).get('gfx');
 const phone = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
 export const LOW = want ? want === 'low' : phone;
 export const QUALITY = LOW
-  ? { pixelRatio: 1.5, viewDistance: 6000, shadowSize: 1024, shadowReach: 60, maxTrees: 9000, backdropStep: 2 }
-  : { pixelRatio: 2, viewDistance: 14000, shadowSize: 2048, shadowReach: 95, maxTrees: 14000, backdropStep: 1 };
+  ? { pixelRatio: 1.5, viewDistance: 6000, shadowSize: 1024, shadowReach: 60, maxTrees: 9000, backdropStep: 2, patchStep: 2, patchCells: 128 }
+  : { pixelRatio: 2, viewDistance: 14000, shadowSize: 2048, shadowReach: 95, maxTrees: 14000, backdropStep: 1, patchStep: 1.5, patchCells: 256 };
 
 // ---------- The sun ----------
 // Direction towards the sun. x = east, y = up, z = south: a mid-morning winter
@@ -287,27 +287,101 @@ function bakeGround(terrain) {
 // Snow, rock and far forest, lit by the sun with the baked shadows. Further
 // out, the colours come from a satellite photo of the mountain (once it has
 // loaded: see setPhoto), so far slopes show their real runs, glades and cliffs.
-export function groundMaterial(terrain) {
+//
+// Two meshes share this look:
+//  - the whole mountain on its 12 m grid (terrain.buildMesh), and
+//  - a fine one (1.5 m; 2 m on phones) that follows the rider, carrying the
+//    small-scale rolls and bumps (detail.js). The graphics card works out its
+//    heights from the same sums the physics uses. It fades back to the 12 m
+//    surface at its edge, and the 12 m mesh steps aside underneath it.
+export function makeGround(terrain) {
   const baked = bakeGround(terrain);
-  const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
   const photo = { gPhoto: { value: noise() }, gPhotoMix: { value: 0 },
     gPhotoSize: { value: new THREE.Vector2(terrain.W * terrain.cell, terrain.H * terrain.cell) } };
-  mat.userData.setPhoto = tex => { photo.gPhoto.value = tex; photo.gPhotoMix.value = 1; };
+  const S = QUALITY.patchStep, N = QUALITY.patchCells, half = S * N / 2;
+  const patchU = { pCentre: { value: new THREE.Vector2(-1e6, -1e6) }, pHalf: { value: half }, pStep: { value: S } };
+  const group = terrain.buildMesh(groundMaterial(baked, photo, patchU, null));
+  const patch = new THREE.Mesh(patchGeometry(N, S), groundMaterial(baked, photo, patchU, terrain.detailGPU()));
+  patch.frustumCulled = false;     // its shape is only known on the graphics card
+  patch.receiveShadow = true;
+  group.add(patch);
+  return {
+    mesh: group,
+    setPhoto(tex) { photo.gPhoto.value = tex; photo.gPhotoMix.value = 1; },
+    // Centre the fine mesh on (x, z), in whole steps so its points stay put on the ground.
+    follow(x, z) { patchU.pCentre.value.set(Math.round(x / S) * S, Math.round(z / S) * S); },
+  };
+}
+
+function patchGeometry(n, step) {
+  const pos = new Float32Array((n + 1) * (n + 1) * 3), nor = new Float32Array(pos.length);
+  const half = n * step / 2, idx = [];
+  for (let j = 0; j <= n; j++) {
+    for (let i = 0; i <= n; i++) {
+      const k = (j * (n + 1) + i) * 3;
+      pos[k] = i * step - half; pos[k + 2] = j * step - half; nor[k + 1] = 1;
+    }
+  }
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setIndex(idx);
+  return g;
+}
+
+// detail: null for the 12 m mesh, or the detail GLSL for the fine one.
+function groundMaterial(baked, photo, patchU, detail) {
+  const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  if (detail) {
+    // Where the two meshes overlap at the edge, the fine one wins.
+    mat.polygonOffset = true; mat.polygonOffsetFactor = -1; mat.polygonOffsetUnits = -1;
+  }
+  mat.customProgramCacheKey = () => (detail ? 'ground-fine' : 'ground');
   mat.onBeforeCompile = sh => {
-    Object.assign(sh.uniforms, photo, {
+    Object.assign(sh.uniforms, photo, patchU, detail ? detail.uniforms : {}, {
       gA: { value: baked.a }, gB: { value: baked.b }, gSize: { value: baked.size },
       gNoise: { value: noise() }, gSun: { value: SUN },
     });
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vW;')
       .replace('#include <project_vertex>', '#include <project_vertex>\n  vW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    if (detail) {
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', `#include <common>
+          uniform vec2 pCentre; uniform float pHalf; uniform float pStep;
+          ${detail.glsl}
+          // The 12 m surface, plus (fading out towards the edge) the detail it can't show.
+          float pFine(vec2 p) { return tDetail(p) - tBil(tDv, p); }`)
+        .replace('#include <beginnormal_vertex>', `
+          vec2 pXZ = pCentre + position.xz;
+          float pFade = 1.0 - smoothstep(0.7 * pHalf, 0.92 * pHalf, max(abs(position.x), abs(position.z)));
+          float pDv = tTri(tDv, pXZ);
+          float pY = tTri(tH0, pXZ) + pDv + pFade * (tDetail(pXZ) - pDv);
+          // Facing: the big slope from the smooth 12 m grid, plus the detail over one step.
+          vec2 pE = vec2(tCell * 0.5, 0.0), pS = vec2(pStep, 0.0);
+          float pGx = (tBil(tH0, pXZ + pE) + tBil(tDv, pXZ + pE) - tBil(tH0, pXZ - pE) - tBil(tDv, pXZ - pE)) / (2.0 * pE.x)
+                    + pFade * (pFine(pXZ + pS) - pFine(pXZ - pS)) / (2.0 * pS.x);
+          float pGz = (tBil(tH0, pXZ + pE.yx) + tBil(tDv, pXZ + pE.yx) - tBil(tH0, pXZ - pE.yx) - tBil(tDv, pXZ - pE.yx)) / (2.0 * pE.x)
+                    + pFade * (pFine(pXZ + pS.yx) - pFine(pXZ - pS.yx)) / (2.0 * pS.x);
+          vec3 objectNormal = normalize(vec3(-pGx, 1.0, -pGz));`)
+        .replace('#include <begin_vertex>', 'vec3 transformed = vec3(pXZ.x, pY, pXZ.y);');
+    }
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform sampler2D gA; uniform sampler2D gB; uniform sampler2D gNoise;
         uniform vec2 gSize; uniform vec3 gSun;
         uniform sampler2D gPhoto; uniform float gPhotoMix; uniform vec2 gPhotoSize;
+        uniform vec2 pCentre; uniform float pHalf;
         varying vec3 vW;`)
-      .replace('#include <map_fragment>', `
+      .replace('#include <map_fragment>', `${detail ? '' : `
+        // The fine mesh near the rider covers this part.
+        if (max(abs(vW.x - pCentre.x), abs(vW.z - pCentre.y)) < pHalf * 0.96) discard;`}
         vec2 gUv = vW.xz / gSize;
         vec4 gMask = texture2D(gA, gUv);
         vec4 gLight = texture2D(gB, gUv);

@@ -498,6 +498,8 @@ def build_course(cid):
         "mode": cfg.get("mode", "course"),
         "terrain": mid,
         "forest": f"{mid}-forest" if forest is not None else None,
+        # Real lidar detail, if tools/build_lidar.py has made some.
+        "lidar": f"{mid}-lidar" if os.path.exists(os.path.join(OUT, f"{mid}-lidar.png")) else None,
         "labels": cfg.get("labels", ("START", "FINISH")),
         "width": int(grid.W),
         "height": int(grid.H),

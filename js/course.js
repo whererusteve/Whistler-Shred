@@ -73,6 +73,9 @@ export class Route {
 function makeKicker(terrain, x, z, dx, dz, size) {
   const { length: L, width: Wd, height: Hh } = size;
   const cx = x + dx * L / 2, cz = z + dz * L / 2;
+  // Shaped snow: smooth the run-in, the kicker and the landing.
+  terrain.calm(cx, cz, L + 10);
+  terrain.calm(x + dx * (L + 22), z + dz * (L + 22), 22);
   const k = {
     x: cx, z: cz, dx, dz, L, Wd, Hh,
     r2: (L * L + Wd * Wd) / 4 + 1,

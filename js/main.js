@@ -5,7 +5,7 @@ import { buildCourse } from './course.js';
 import { Rider } from './rider.js';
 import { Sound } from './audio.js';
 import { COLORS, BOARDS, loadOutfit, saveOutfit } from './outfit.js';
-import { QUALITY, installAir, makeSky, makeLights, groundMaterial, shadows, Spray, Trail } from './gfx.js';
+import { QUALITY, installAir, makeSky, makeLights, makeGround, shadows, Spray, Trail } from './gfx.js';
 import { Backdrop } from './backdrop.js';
 
 // Pick a run with #peak-to-creek or ?course=peak-to-creek; free ride by default.
@@ -78,7 +78,7 @@ function readInput() {
 const sound = new Sound();
 const game = { state: 'loading', time: 0, stars: 0, routeIndex: 0, toastTimer: 0, spawn: 0,
   gnar: 0, combo: 1, lastTrick: -99, resumeState: null };
-let terrain, course, rider, spray, trail;
+let terrain, course, rider, spray, trail, ground;
 resize();
 
 function fmtTime(t) {
@@ -557,6 +557,7 @@ function frame(now) {
   trail.add(rider.p, rider.v, rider.contact && rider.crashed <= 0 && game.state !== 'riding' && !terrain.onBump(rider.p.x, rider.p.z),
     rider.skid > 0.15 ? 0.12 + 0.6 * rider.skid : 0.12 - 0.06 * Math.min(1, rider.carve));
   lights.follow(rider.p);
+  ground.follow(rider.p.x, rider.p.z);
   sky.material.uniforms.time.value = t;
   course.trees.update(rider.p.x, rider.p.z);
   course.lifts.update(t, rider.p);
@@ -650,12 +651,6 @@ async function init() {
   const pick = $('course-pick');
   pick.value = COURSE_ID;
   pick.addEventListener('change', () => { location.hash = pick.value; location.reload(); });
-  const ground = groundMaterial(terrain);
-  scene.add(terrain.buildMesh(ground));
-  // The surrounding mountains load alongside; the game can start without them.
-  const surroundings = backdrop.load(terrain, renderer)
-    .then(tex => ground.userData.setPhoto(tex))
-    .catch(err => console.warn('No backdrop:', err));
   const before = scene.children.length;
   course = buildCourse(terrain, scene);
   // Buildings, lifts, jumps and gates cast and catch shadows. Trees set up their
@@ -663,6 +658,14 @@ async function init() {
   for (const o of scene.children.slice(before)) {
     if (o !== course.trees.mesh && o !== course.trees.casters && o !== course.starMesh) shadows(o);
   }
+  // The ground comes after the course: lift stations, buildings and jumps smooth
+  // the small-scale bumps around them as they're placed.
+  ground = makeGround(terrain);
+  scene.add(ground.mesh);
+  // The surrounding mountains load alongside; the game can start without them.
+  const surroundings = backdrop.load(terrain, renderer)
+    .then(tex => ground.setPhoto(tex))
+    .catch(err => console.warn('No backdrop:', err));
   rider = new Rider(terrain, scene);
   spray = new Spray(scene);
   trail = new Trail(scene, terrain);

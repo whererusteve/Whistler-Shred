@@ -11,6 +11,8 @@ const RIDE_MAX = 45;       // seconds; longer lifts go a little faster. You can 
 const SPEED = 5;           // metres per second the carriers visibly move
 
 function makeLift(terrain, def) {
+  // Stations sit on levelled ground.
+  for (const s of def.stations) terrain.calm(s.x, s.z, 30);
   const st = def.stations.map(s => ({ ...s, y: terrain.terrainHeight(s.x, s.z) }));
   // Cable path: a point on every tower, terminals at the ends and mid-stations.
   const pts = [];
