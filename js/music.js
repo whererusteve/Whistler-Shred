@@ -295,9 +295,10 @@ function buildKick(soft) {
     ph += TAU * f / RATE;
     const env = Math.min(1, t / 0.0015) * Math.exp(-Math.max(0, t - 0.035) / (soft ? 0.09 : 0.105));
     out[i] = Math.tanh((soft ? 1.1 : 1.7) * Math.sin(ph) * env);
-    click[i] *= Math.exp(-t / 0.003) * Math.min(1, i / 30);
+    click[i] *= Math.exp(-t / 0.003) * Math.min(1, i / (soft ? 90 : 30));
   }
-  eq(click, 'bandpass', soft ? 1200 : 2800, 0.5);
+  eq(click, 'bandpass', soft ? 900 : 2800, 0.5);
+  if (soft) eq(click, 'lowpass', 1600);
   for (let i = 0; i < out.length; i++) out[i] += click[i] * (soft ? 0.15 : 0.8);
   return finishHit(out);
 }
@@ -644,10 +645,19 @@ export function filter(ctx, type, freq, q, to) {
   if (to) f.connect(to);
   return f;
 }
+// Lock a mixer channel to stereo. Left alone, the browser flips a channel between mono and
+// stereo as sounds come and go, and every flip wipes the filters' memory: an audible tick.
+export function steady(node) {
+  node.channelCount = 2; node.channelCountMode = 'explicit'; node.channelInterpretation = 'speakers';
+  return node;
+}
+export const busGain = (...args) => steady(gain(...args));
+export const busFilter = (...args) => steady(filter(...args));
+
 // Bends the sound through a curve: gentle overdrive, or a ceiling it can't pass.
 export function shaper(ctx, shape, to) {
   return attempt('shaper', () => {
-    const w = ctx.createWaveShaper(), curve = new Float32Array(4097);
+    const w = steady(ctx.createWaveShaper()), curve = new Float32Array(4097);
     for (let i = 0; i < curve.length; i++) curve[i] = shape(i / 2048 - 1);
     w.curve = curve; w.connect(to);
     return w;
@@ -686,65 +696,66 @@ export class Music {
     const ctx = this.ctx;
     // Main path: everything -> tone (a gentle treble roll-off for menus and the lift)
     // -> pocket (a small dip that makes room for the snow) -> music volume.
-    this.volume = gain(ctx, 1, out);
-    this.duck = gain(ctx, 1, this.volume);
-    this.pocket = filter(ctx, 'peaking', 3600, 0.6, this.duck);
-    this.tone = filter(ctx, 'lowpass', 18000, 0.5, this.pocket);
+    this.volume = busGain(ctx, 1, out);
+    this.duck = busGain(ctx, 1, this.volume);
+    this.pocket = busFilter(ctx, 'peaking', 3600, 0.6, this.duck);
+    this.tone = busFilter(ctx, 'lowpass', 18000, 0.5, this.pocket);
 
     // Shared reverb and ping-pong echo. The game's musical sounds use them too, which is
     // what makes a star pickup sound like part of the song.
-    this.reverbReturn = gain(ctx, REVERB_LEVEL, out);
-    this.reverbIn = gain(ctx, 1);
+    this.reverbReturn = busGain(ctx, REVERB_LEVEL, out);
+    this.reverbIn = busGain(ctx, 1);
     attempt('reverb', () => {
-      const hall = ctx.createConvolver(); hall.normalize = false; hall.buffer = this.kit.get('reverb');
+      const hall = steady(ctx.createConvolver()); hall.normalize = false; hall.buffer = this.kit.get('reverb');
       this.reverbIn.connect(hall); hall.connect(this.reverbReturn);
     });
 
-    this.echoReturn = gain(ctx, DELAY_LEVEL, out);
-    this.echoIn = gain(ctx, 1); this.echoFeed = gain(ctx, 0.36); this.echoes = [];
+    this.echoReturn = busGain(ctx, DELAY_LEVEL, out);
+    this.echoIn = busGain(ctx, 1); this.echoFeed = busGain(ctx, 0.36); this.echoes = [];
     attempt('echo', () => {
-      const a = ctx.createDelay(1.5), b = ctx.createDelay(1.5);
-      const lows = filter(ctx, 'highpass', 320, 0.5), highs = filter(ctx, 'lowpass', 3000, 0.5);
+      const a = steady(ctx.createDelay(1.5)), b = steady(ctx.createDelay(1.5));
+      const lows = busFilter(ctx, 'highpass', 320, 0.5), highs = busFilter(ctx, 'lowpass', 3000, 0.5);
       this.echoIn.connect(lows); lows.connect(highs); highs.connect(a);
       a.connect(b); b.connect(this.echoFeed); this.echoFeed.connect(lows);   // round and round, quieter each time
       a.connect(panner(ctx, -0.75, this.echoReturn));
       b.connect(panner(ctx, 0.75, this.echoReturn));
-      b.connect(gain(ctx, 0.25, this.reverbIn));
+      b.connect(busGain(ctx, 0.25, this.reverbIn));
       this.echoes = [a, b];
     });
 
     // Music volume also has to hold back what we send to those effects.
-    this.toReverb = gain(ctx, 1, this.reverbIn);
-    this.toEcho = gain(ctx, 1, this.echoIn);
+    this.toReverb = busGain(ctx, 1, this.reverbIn);
+    this.toEcho = busGain(ctx, 1, this.echoIn);
 
     // Melodic instruments share a slow tape-style pitch drift.
     this.wow = gain(ctx, 0.0002); this.flutter = gain(ctx, 0.00002);
     this.lfo(0.63, this.wow); this.lfo(5.7, this.flutter);
     const tape = attempt('tape wobble', () => {
-      const d = ctx.createDelay(0.05); d.delayTime.value = 0.012; d.connect(this.tone);
+      const d = steady(ctx.createDelay(0.05)); d.delayTime.value = 0.012; d.connect(this.tone);
       this.wow.connect(d.delayTime); this.flutter.connect(d.delayTime);
       return d;
     }, this.tone);
 
     // Pads and melodic parts "breathe" with the kick: each kick dips this gain for a moment.
-    const clear = filter(ctx, 'peaking', 460, 0.8, tape); clear.gain.value = -2;  // keeps the middle from getting muddy
-    this.pump = gain(ctx, 1, clear);
-    this.softPump = gain(ctx, 1, clear);
+    const shine = busFilter(ctx, 'highshelf', 1900, 0.7, tape); shine.gain.value = 2;    // a little presence for phone speakers
+    const clear = busFilter(ctx, 'peaking', 460, 0.8, shine); clear.gain.value = -2;    // keeps the middle from getting muddy
+    this.pump = busGain(ctx, 1, clear);
+    this.softPump = busGain(ctx, 1, clear);
 
-    this.padTone = filter(ctx, 'lowpass', 1400, 0.4, this.pump);
+    this.padTone = busFilter(ctx, 'lowpass', 1400, 0.4, this.pump);
     this.padSweep = gain(ctx, 220, this.padTone.frequency); this.lfo(0.047, this.padSweep);
-    this.pluckTone = filter(ctx, 'lowpass', 2600, 0.5, this.softPump);
+    this.pluckTone = busFilter(ctx, 'lowpass', 2600, 0.5, this.softPump);
     this.pluckSweep = gain(ctx, 500, this.pluckTone.frequency); this.lfo(0.031, this.pluckSweep);
 
     // Drums and bass go through high-passes that rise when you leave the ground.
-    this.drumLift = filter(ctx, 'highpass', 20, 0.6, this.tone);
-    this.drumTone = filter(ctx, 'lowpass', 18000, 0.5, this.drumLift);
-    this.bassLift = filter(ctx, 'highpass', 20, 0.6, this.tone);
+    this.drumLift = busFilter(ctx, 'highpass', 20, 0.6, this.tone);
+    this.drumTone = busFilter(ctx, 'lowpass', 18000, 0.5, this.drumLift);
+    this.bassLift = busFilter(ctx, 'highpass', 20, 0.6, this.tone);
     for (const f of [this.drumLift, this.bassLift]) if (f.frequency.automationRate) f.frequency.automationRate = 'a-rate'; // these snap back fast
-    this.bassPump = gain(ctx, 1, this.bassLift);
+    this.bassPump = busGain(ctx, 1, this.bassLift);
     // Gentle overdrive adds overtones to the bass, so it can be heard on speakers too small to play it.
     const warm = shaper(ctx, (x) => Math.tanh(2.2 * x) / 2.2, this.bassPump);
-    this.drumRoom = gain(ctx, 0.1, this.toReverb);
+    this.drumRoom = busGain(ctx, 0.1, this.toReverb);
 
     // name: [fader, where it goes, reverb send, echo send]
     const strips = {
@@ -759,9 +770,9 @@ export class Music {
     this.bus = {}; this.fader = {};
     for (const name in strips) {
       const [level, to, rev, echo] = strips[name];
-      const g = this.bus[name] = gain(ctx, level, to);
-      if (rev) g.connect(gain(ctx, rev, this.toReverb));
-      if (echo) g.connect(gain(ctx, echo, this.toEcho));
+      const g = this.bus[name] = busGain(ctx, level, to);
+      if (rev) g.connect(busGain(ctx, rev, this.toReverb));
+      if (echo) g.connect(busGain(ctx, echo, this.toEcho));
       this.fader[name] = new Knob(ctx, g.gain, 0.5, level);
     }
     this.bus.snare.connect(this.drumRoom);
@@ -1094,14 +1105,14 @@ export class Music {
     } else if (snare) this.sample('ghost' + (this.rand() < 0.5 ? 0 : 1), t + this.human(0.004), 0.36 * v(), bus.snare, 0.08);
     const rim = at(beat.rim, two);
     if (rim) {
-      this.sample('rim', t + 0.004, 0.75 * rim * v(), bus.snare, 0.18);
+      this.sample('rim', t + 0.004, (lofi ? 0.7 : 1.3) * rim * v(), bus.snare, 0.18);
       if (lofi && rim > 0.5) this.sample('ghost0', t + 0.006, 0.55 * v(), bus.snare, 0, 0.9);
     }
 
     const open = at(beat.open, two);
     if (open) this.sample('open', t, 0.6 * v(), bus.hats, 0.25);
     const hat = open ? 0 : at(beat.hat, two);
-    if (hat) this.sample('hat' + Math.floor(this.rand() * 3), t + this.human(0.003), hat * level * (lofi ? 1.7 : 1) * (step % 4 === 0 ? 0.72 : 1) * v(), bus.hats, 0.25, 0.96 + 0.08 * this.rand());
+    if (hat) this.sample('hat' + Math.floor(this.rand() * 3), t + this.human(0.003), hat * level * (lofi ? 1.7 : play === 2 ? 1.9 : 1) * (step % 4 === 0 ? 0.72 : 1) * v(), bus.hats, 0.25, 0.96 + 0.08 * this.rand());
     // Shaker fills the gaps once the groove is going
     if (play >= 3) this.sample('shaker' + (step % 3), t + this.human(0.004), (step % 4 === 2 ? 0.75 : step % 2 ? 0.32 : 0.5) * v(), bus.hats, -0.4);
     if (play >= 5 && step % 4 === 0) this.sample('ride', t, 0.42 * v(), bus.cymbals, 0.3);

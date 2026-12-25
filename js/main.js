@@ -179,6 +179,8 @@ function resume() {
   sound.ui('close'); sound.setMood(ride ? 'lift' : 'ride');
   rig.go(ride && ride.lift.type !== 'gondola' ? 'chair' : 'chase', 0.9);
 }
+// The paused run is over: back to the start, still on the menu.
+function noResume() { game.resumeState = null; $('resume').hidden = true; $('drop').textContent = 'Drop in'; restart(); rig.go('title', 0); }
 // Drop in: from the menu, or straight back in from the finish.
 function begin() {
   if ($('drop').disabled) return;
@@ -216,6 +218,7 @@ function openLocker(open) {
 // Freezes the world so you can walk the camera round the rider.
 function photo(on) {
   if (on) {
+    if (game.state === 'finished' && $('finish').hidden) return;     // let the results come up first
     game.photoFrom = game.state; setState('photo'); $('photobar').hidden = false; $('finish').hidden = true;
     const d = new THREE.Vector3().subVectors(camera.position, rider.p), f = rider.forward(), way = (rider.outfit.stance === 'goofy' ? -1 : 1) * (rider.sw ? -1 : 1);
     rig.orbit.a = Math.atan2(d.x, d.z) - Math.atan2(-f.z * way, f.x * way); rig.orbit.up = 0.25; rig.orbit.r = 5;
@@ -311,8 +314,11 @@ function updateStars(now) {
         if (e > 0.2) continue;                             // collected: gone
         _s.setScalar(STAR_SIZE * (1 - e * 5) * 0.7); _v.set(st.x, st.y, st.z).lerp(bodyNow, e * 4);
       } else {
-        _s.setScalar(STAR_SIZE); _v.set(st.x, st.y + Math.sin(now * 2 + st.i) * 0.12, st.z);
-        halos.add(_v.x, _v.y, _v.z);
+        _v.set(st.x, st.y + Math.sin(now * 2 + st.i) * 0.12, st.z);
+        const near = _v.distanceTo(camera.position);       // missed ones shrink away before they hit the lens
+        if (near < 1.8) continue;
+        _s.setScalar(STAR_SIZE * Math.min(1, (near - 1.8) / 2.6));
+        if (near > 4) halos.add(_v.x, _v.y, _v.z);
       }
       mesh.setMatrixAt(n++, _m.compose(_v, _q, _s));
     }
@@ -642,7 +648,7 @@ function finish() {
 // ---------- Start up ----------
 function setMode(mode) {
   game.mode = course.route ? mode : 'cruise';
-  store.set('mode', game.mode);
+  if (course.route) store.set('mode', game.mode);
   document.querySelectorAll('#mode-pick button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === game.mode)));
   const note = $('race-note'); note.hidden = game.mode !== 'race';
   if (race) note.textContent = `Gold ${hud.fmtTime(race.times.gold)}, silver ${hud.fmtTime(race.times.silver)}, bronze ${hud.fmtTime(race.times.bronze)}. ${race.best ? `Your best: ${hud.fmtTime(race.best.time)}.` : 'Miss a gate and it costs 2 seconds.'}`;
@@ -656,7 +662,10 @@ function wireMenus() {
     b.onclick = () => { if (id === SKY_ID) return; store.set('sky', id); const u = new URL(location.href); if (u.searchParams.has('sky')) { u.searchParams.delete('sky'); location.replace(u); } else location.reload(); };
     $('sky-pick').append(b);
   }
-  document.querySelectorAll('#mode-pick button').forEach(b => { b.onclick = () => { setMode(b.dataset.mode); sound.ui('tap'); }; });
+  document.querySelectorAll('#mode-pick button').forEach(b => { b.onclick = () => {
+    sound.ui('tap'); if (b.dataset.mode === game.mode) return;
+    setMode(b.dataset.mode); noResume();                 // a run half ridden in one style can't carry on in the other
+  }; });
   click('drop', begin); click('resume', resume); click('menu', openMenu); click('f-menu', () => { openMenu(); restart(); setState('intro'); rig.mode = 'title'; });
   click('again', begin); click('restart', () => { if (inPlay()) restart(); });
   click('locker-open', () => openLocker(true)); click('locker-done', () => openLocker(false));
@@ -705,7 +714,7 @@ async function init() {
   else {
     const pick = $('spawn-pick');
     course.spawns.forEach((sp, i) => pick.add(new Option(sp.name, i)));
-    pick.addEventListener('change', () => { game.spawn = +pick.value; game.resumeState = null; $('resume').hidden = true; $('drop').textContent = 'Drop in'; restart(); rig.go('title', 0); });
+    pick.addEventListener('change', () => { game.spawn = +pick.value; noResume(); });
     $('spawn-row').hidden = false;
   }
   setMode(store.get('mode', 'cruise'));

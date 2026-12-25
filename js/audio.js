@@ -9,7 +9,7 @@
 //   hits (landings, crashes)  ----> effects fader /
 //   stings (stars, tricks)  -----/
 //
-import { Music, Kit, Knob, gain, filter, panner, shaper, noise, eq, dice, finishHit, attempt, clamp, smooth, midiToHz, TICK_MS } from './music.js';
+import { Music, Kit, Knob, gain, filter, panner, busGain, busFilter, steady, shaper, noise, eq, dice, finishHit, attempt, clamp, smooth, midiToHz, TICK_MS } from './music.js';
 
 // ---------- Tweak me ----------
 
@@ -240,10 +240,10 @@ function addSnowSounds(kit) {
 // back out. The limiter keeps its boost: that brings the final mix up to full level.
 function compressor(ctx, { threshold, knee, ratio, attack, release, undo }, to) {
   return attempt('compressor', () => {
-    const c = ctx.createDynamicsCompressor();
+    const c = steady(ctx.createDynamicsCompressor());
     c.threshold.value = threshold; c.knee.value = knee; c.ratio.value = ratio;
     c.attack.value = attack; c.release.value = release;
-    c.connect(gain(ctx, Math.pow(10, -undo / 20), to));
+    c.connect(busGain(ctx, Math.pow(10, -undo / 20), to));
     return c;
   }, to);
 }
@@ -322,18 +322,18 @@ export class Sound {
     const ceiling = shaper(ctx, (half) => {
       const a = Math.abs(half * 2);
       return Math.sign(half) * (a < 0.7 ? a : 0.7 + 0.14 * Math.tanh((a - 0.7) / 0.14));
-    }, gain(ctx, 1, ctx.destination));
-    const intoCeiling = gain(ctx, 0.5, ceiling);
+    }, busGain(ctx, 1, ctx.destination));
+    const intoCeiling = busGain(ctx, 0.5, ceiling);
     const limiter = compressor(ctx, { threshold: -5, knee: 0, ratio: 20, attack: 0.002, release: 0.09, undo: 0 }, intoCeiling);
     const glue = compressor(ctx, { threshold: -18, knee: 12, ratio: 2, attack: 0.025, release: 0.22, undo: 3.5 }, limiter);
-    this.master = gain(ctx, MIX.output, glue);
+    this.master = busGain(ctx, MIX.output, glue);
 
-    this.sfxVolume = gain(ctx, 1, this.master);
-    this.sfxVerb = gain(ctx, 1); this.sfxEcho = gain(ctx, 1);   // joined to the music's reverb and echo
-    this.hits = gain(ctx, MIX.hits, this.sfxVolume); this.hits.connect(gain(ctx, 0.07, this.sfxVerb));
-    this.stings = gain(ctx, MIX.stings, this.sfxVolume);
-    this.stings.connect(gain(ctx, 0.28, this.sfxVerb)); this.stings.connect(gain(ctx, 0.22, this.sfxEcho));
-    this.loops = gain(ctx, 1, this.sfxVolume);
+    this.sfxVolume = busGain(ctx, 1, this.master);
+    this.sfxVerb = busGain(ctx, 1); this.sfxEcho = busGain(ctx, 1);   // joined to the music's reverb and echo
+    this.hits = busGain(ctx, MIX.hits, this.sfxVolume); this.hits.connect(busGain(ctx, 0.07, this.sfxVerb));
+    this.stings = busGain(ctx, MIX.stings, this.sfxVolume);
+    this.stings.connect(busGain(ctx, 0.28, this.sfxVerb)); this.stings.connect(busGain(ctx, 0.22, this.sfxEcho));
+    this.loops = busGain(ctx, 1, this.sfxVolume);
     this.volumeKnobs = [this.sfxVolume, this.sfxVerb, this.sfxEcho].map((g) => new Knob(ctx, g.gain, 0.05));
   }
 
