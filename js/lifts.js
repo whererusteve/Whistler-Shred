@@ -28,8 +28,8 @@ const SPEED = 5;           // metres per second the chairs move
 const CREEP = 0.25;        // how slowly they move through a station (1 = full speed)
 const RIDE_SPEED = 25;     // m/s while you ride: a sped-up view (real lifts move about 5 m/s)
 const RIDE_MAX = 45;       // seconds; longer lifts go a little faster. You can skip ahead.
-const BOARD = 11;          // rides start and end this far out from the middle of a station, clear of its
-                           // roof, hut and walls, so nothing comes between the camera and you
+const BOARD = { chair: 11, gondola: 18 };   // rides start and end this many metres out from the middle of a
+                           // station, so its roof and walls never come between the camera and you
 const SEAT = 3.1;          // chair: top of the seat, this far below the cable
 const FLOOR = 3.75;        // cabin: the floor, this far below the cable
 const NEAR = LOW ? { carrier: 80, tower: 120, station: 170 } : { carrier: 120, tower: 190, station: 260 };  // full detail within this many metres
@@ -856,7 +856,8 @@ export function buildLifts(terrain, scene) {
 
   // A ride from station `from` to the top, squeezed into at most RIDE_MAX seconds.
   function ride(lift, from) {
-    const start = lift.stops[from].s + BOARD, dist = lift.s1 - BOARD - start;
+    const clear = lift.seats ? BOARD.chair : BOARD.gondola;
+    const start = lift.stops[from].s + clear, dist = lift.s1 - clear - start;
     return {
       lift, start, dist, t: 0,
       duration: Math.min(RIDE_MAX, Math.max(5, dist / RIDE_SPEED)),
