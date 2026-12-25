@@ -2,96 +2,151 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1626">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Peak Rush</title>
-  <meta name="description" content="A snowboarding game on real mountains. Collect stars and hit jumps from Whistler Peak to the Village.">
+  <meta name="description" content="A snowboarding game on the real Whistler Mountain. Ride, trick and race from the Peak to the Village.">
+  <link rel="preload" href="fonts/barlow-condensed-800-italic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/game.css">
 </head>
-<body>
+<body class="menu">
   <canvas id="game"></canvas>
 
-  <div class="hud" aria-live="off">
-    <div class="pill stars"><span class="star-icon">★</span> <span id="stars">0 / 0</span></div>
-    <div class="pill gnar"><small>GNAR</small> <span id="gnar">0</span> <small id="combo"></small></div>
-    <div class="pill right">
-      <div><span id="speed">0</span> <small>km/h</small></div>
-      <div><span id="elev">0</span> <small>m</small></div>
-      <div><span id="clock">0:00.0</span></div>
-      <div><small id="togo-pre"></small> <span id="togo">–</span> <small id="togo-label">to go</small></div>
+  <!-- What you see while riding -->
+  <div id="hud" class="hud">
+    <div class="tl">
+      <div class="score"><span id="gnar">0</span><small>gnar</small></div>
+      <div class="starcount"><i class="star"></i><span id="stars">0</span></div>
+      <canvas id="minimap" class="minimap" width="150" height="150" role="button" tabindex="-1" aria-label="Open the map"></canvas>
     </div>
-    <button id="lift-skip" class="lift-prompt skip" hidden>Skip to top ⏩ <small>(Space)</small></button>
-    <button id="lift-prompt" class="lift-prompt" hidden>Ride <strong id="lift-name"></strong> <small>(L)</small></button>
-    <canvas id="minimap" class="minimap" aria-label="Map of the mountain"></canvas>
-    <div class="charge"><div id="charge"></div></div>
+    <div class="tr">
+      <div class="speed"><span id="speed">0</span><small>km/h</small></div>
+      <div id="clock" class="clock">0:00.0</div>
+      <div id="where" class="where"></div>
+      <div id="gatecount" class="where"></div>
+    </div>
     <div class="topbtns">
-      <button id="menu" class="roundbtn" title="Main menu (Esc)" aria-label="Main menu">☰</button>
-      <button id="restart" class="roundbtn" title="Restart (R)" aria-label="Restart">↺</button>
+      <button id="menu" class="round" title="Menu (Esc)" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <button id="photo" class="round" title="Photo (P)" aria-label="Photo mode"><svg viewBox="0 0 24 24"><path d="M4 8h3l1.6-2.4h6.8L17 8h3v11H4z"/><circle cx="12" cy="13.2" r="3.4"/></svg></button>
+      <button id="restart" class="round" title="Back to the start (R)" aria-label="Back to the start"><svg viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 0 2.2-5.1M5 4v4h4"/></svg></button>
     </div>
+    <div id="chain" class="chain"><div class="sum"><span id="pot">0</span><b id="mult"></b></div><div class="timer"><i id="chain-time"></i></div></div>
+    <div id="feed" class="feed" aria-live="polite"></div>
+    <div id="count" class="count"></div>
+    <div id="cards" class="cards" aria-live="polite"></div>
+    <div id="charge" class="charge"><i></i></div>
+    <div id="stoke" class="stoke"><span>Stoke</span><div class="bar"><i></i></div><kbd>Shift</kbd></div>
+    <button id="lift-prompt" class="prompt" hidden>Ride <strong id="lift-name"></strong> <kbd>L</kbd></button>
+    <button id="lift-skip" class="prompt quiet" hidden>Skip to the top <kbd>Space</kbd></button>
   </div>
 
-  <div id="toast" class="toast"></div>
-
+  <!-- On-screen buttons (touch only). Their names change in the air. -->
   <div class="touch" aria-hidden="true">
     <div class="pad left-pad">
-      <button data-touch="left">◀</button>
-      <button data-touch="right">▶</button>
+      <button data-touch="left"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button data-touch="right"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
     </div>
     <div class="pad right-pad">
-      <button data-touch="tuck" class="small">Tuck</button>
-      <button data-touch="brake" class="small">Brake</button>
-      <button data-touch="jump" class="jump">Jump</button>
+      <button data-touch="boost" class="boost"><span>Boost</span></button>
+      <button data-touch="tuck" data-air="Grab"><span>Tuck</span></button>
+      <button data-touch="brake" data-air="Back flip"><span>Brake</span></button>
+      <button data-touch="jump" class="jump" data-air="Front flip"><span>Jump</span></button>
     </div>
   </div>
 
-  <div id="intro" class="panel">
-    <h1>Peak Rush</h1>
-    <p id="course-name" class="sub">Loading…</p>
-    <label class="pick">Run
+  <!-- Start screen and pause menu -->
+  <main id="intro" class="panel title">
+    <header>
+      <h1>Peak Rush</h1>
+      <p id="course-name" class="sub">Whistler Mountain, BC</p>
+    </header>
+    <div class="beltline"><i id="belt-swatch" class="belt"></i><span id="belt-name"></span><small id="belt-next"></small></div>
+    <ul id="goals" class="goals"></ul>
+    <div class="choice"><label for="course-pick">Run</label>
       <select id="course-pick">
         <option value="freeride">Free ride: whole mountain</option>
         <option value="peak-to-creek">Peak to Creek</option>
         <option value="whistler">Peak to Village</option>
-      </select>
-    </label>
-    <label id="spawn-row" class="pick" hidden>Drop in at
-      <select id="spawn-pick"></select>
-    </label>
-    <p class="note">Spins and airtime earn <strong>gnar points</strong>. Land tricks back to back for a combo multiplier.</p>
-    <p class="note">Real Whistler terrain and real forest from satellite images. Grab the stars, hit the jumps, explore the runs.</p>
-    <table class="keys">
-      <tr><td>← → or A D</td><td>Edge and carve (spin in the air)</td></tr>
-      <tr><td>Space</td><td>Jump — hold for a bigger pop</td></tr>
-      <tr><td>↑ or W</td><td>Tuck for speed, push on the flats, grab in the air</td></tr>
-      <tr><td>↓ or S</td><td>Hockey stop</td></tr>
-      <tr><td>L</td><td>Ride a lift (stop near its bottom station)</td></tr>
-      <tr><td>R</td><td>Back to the start (or your drop-in spot)</td></tr>
-      <tr><td>Esc</td><td>Main menu</td></tr>
-    </table>
+      </select></div>
+    <div id="spawn-row" class="choice" hidden><label for="spawn-pick">Drop in at</label><select id="spawn-pick"></select></div>
+    <div id="mode-row" class="choice" hidden><span>Style</span>
+      <div class="seg" id="mode-pick"><button data-mode="cruise">Cruise</button><button data-mode="race">Race the gates</button></div></div>
+    <p id="race-note" class="note" hidden></p>
+    <div class="choice"><span>Weather</span><div class="seg" id="sky-pick"></div></div>
     <p id="loading" class="note">Building the mountain…</p>
-    <p class="credits">Elevation: Mapzen Terrarium tiles (AWS Open Data). Forest and colour: contains modified Copernicus Sentinel-2 data (2023, 2024). Runs and buildings: © OpenStreetMap contributors. Lidar (Creekside): contains information licensed under the Open Government Licence – British Columbia.</p>
-    <div class="intro-actions">
-      <button id="locker-open" class="ghost">Rider &amp; board</button>
+    <div class="actions">
       <button id="resume" class="go" hidden>Resume</button>
       <button id="drop" class="go" disabled>Drop in</button>
     </div>
-  </div>
+    <nav>
+      <button id="locker-open">Rider &amp; board</button>
+      <button id="map-open">Map</button>
+      <button id="help-open">How to ride</button>
+      <button id="sound-open">Sound</button>
+    </nav>
+  </main>
 
-  <div id="locker" class="panel locker" hidden>
+  <section id="help" class="panel" hidden>
+    <h2>How to ride</h2>
+    <table class="keys">
+      <tr><th></th><th>On snow</th><th>In the air</th></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd><span class="t">Arrows</span></td><td>Carve</td><td>Spin</td></tr>
+      <tr><td><kbd>Space</kbd><span class="t">Jump</span></td><td>Hold, then let go at the lip</td><td>Front flip</td></tr>
+      <tr><td><kbd>↑</kbd><span class="t">Tuck</span></td><td>Tuck for speed, push on the flats</td><td>Hold to grab. Add ← or → for a different one</td></tr>
+      <tr><td><kbd>↓</kbd><span class="t">Brake</span></td><td>Hockey stop</td><td>Back flip</td></tr>
+      <tr><td><kbd>Shift</kbd><span class="t">Boost</span></td><td colspan="2">Spend your Stoke</td></tr>
+    </table>
+    <ul class="tips">
+      <li><b>Chain it.</b> Tricks add to a pot and raise the multiplier. It’s yours when the timer runs out. Wipe out first and it’s gone.</li>
+      <li><b>Keep it alive</b> with hard carves, stars, and trees you nearly hit.</li>
+      <li><b>Stoke</b> fills as you ride well. Spend it on speed, or keep it full and every trick scores half again.</li>
+      <li><b>Rails, boxes and logs:</b> ride or jump on, steer to turn sideways, jump off the end.</li>
+      <li><b>Lifts:</b> stop near the bottom station and press <kbd>L</kbd> or tap the red button.</li>
+    </ul>
+    <p class="note keyboard"><kbd>R</kbd> back to the start, <kbd>P</kbd> photo, <kbd>M</kbd> map, <kbd>Esc</kbd> menu. A game controller works too.</p>
+    <details class="credits"><summary>Where the mountain comes from</summary>
+      <p>Elevation: Mapzen Terrarium tiles (AWS Open Data). Forest and colour: contains modified Copernicus Sentinel-2 data (2023, 2024). Runs and buildings: © OpenStreetMap contributors. Lidar (Creekside): contains information licensed under the Open Government Licence – British Columbia. The terrain park’s features are made up for the game. Avalanche terrain is real: this game won’t teach you to ride it.</p></details>
+    <button class="go" data-close>Done</button>
+  </section>
+
+  <section id="soundbox" class="panel small" hidden>
+    <h2>Sound</h2>
+    <label class="slider">Music <input id="vol-music" type="range" min="0" max="1" step="0.05"></label>
+    <label class="slider">Effects <input id="vol-sfx" type="range" min="0" max="1" step="0.05"></label>
+    <button class="go" data-close>Done</button>
+  </section>
+
+  <section id="locker" class="panel locker" hidden>
     <h2>Rider &amp; board</h2>
+    <div id="locker-tabs" class="tabs" role="tablist"></div>
     <div id="locker-body"></div>
     <button id="locker-done" class="go">Done</button>
-  </div>
+  </section>
 
-  <div id="finish" class="panel" hidden>
-    <h1>Made it!</h1>
-    <p class="big">Time <strong id="f-time"></strong></p>
-    <p class="big">Stars <strong id="f-stars"></strong></p>
-    <p class="big">Gnar points <strong id="f-gnar"></strong></p>
+  <section id="map" class="panel map" hidden>
+    <div class="maphead"><h2>Whistler Mountain</h2><button class="go small" data-close>Close</button></div>
+    <div id="map-box" class="mapbox"><canvas id="bigmap"></canvas></div>
+    <p class="note" id="map-note"></p>
+  </section>
+
+  <section id="finish" class="panel" hidden>
+    <h1 id="f-title">Made it!</h1>
+    <div id="f-medal" class="medal" hidden></div>
+    <dl class="results" id="f-list"></dl>
     <p id="f-best" class="note"></p>
-    <div class="intro-actions">
-      <button id="f-menu" class="ghost">Main menu</button>
+    <div class="actions">
       <button id="again" class="go">Ride again</button>
+      <button id="f-menu" class="ghost">Menu</button>
     </div>
+  </section>
+
+  <div id="photobar" class="photobar" hidden>
+    <span>Drag to look around, pinch or scroll to zoom</span>
+    <button id="photo-save" class="go small">Save picture</button>
+    <button id="photo-done" class="ghost small">Done</button>
   </div>
 
   <script type="module" src="js/main.js"></script>

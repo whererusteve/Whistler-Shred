@@ -1,99 +1,111 @@
-// Wires everything together: scene, camera, controls, the game loop and the HUD.
+// Wires everything together: loads the mountain, runs the game loop, keeps score
+// and moves between the menus and the snow.
+//
+// Where to find things:
+//   rider.js   how riding feels (physics)      figure.js  how the rider moves and grabs
+//   tricks.js  what tricks are worth           goals.js   goals, belts and unlocks
+//   race.js    gates, medals, ghosts           course.js  where stars, jumps and rails go
+//   camera.js  the view                        fx.js      snow, sparkles, weather
+//   hud.js     score display                   gfx.js     light, sky, snow surface
 import * as THREE from '../vendor/three.module.min.js';
 import { loadTerrain } from './terrain.js';
 import { buildCourse } from './course.js';
 import { Rider } from './rider.js';
 import { Sound } from './audio.js';
-import { COLORS, BOARDS, loadOutfit, saveOutfit } from './outfit.js';
-import { QUALITY, installAir, makeSky, makeLights, makeGround, shadows, Spray, Trail } from './gfx.js';
+import { loadOutfit, setReflections } from './outfit.js';
+import { QUALITY, LOW, SKY, SKY_ID, SKIES, installAir, makeSky, makeLights, makeGround, shadows, Trail } from './gfx.js';
+import { Snow, Snowfall, Halos, LandingRing, Streaks, makeReflections } from './fx.js';
 import { Backdrop } from './backdrop.js';
+import { CameraRig } from './camera.js';
+import { Controls } from './controls.js';
+import { Chain, SCORE, STOKE, describeAir, airPoints, describeGrind, grindPoints } from './tricks.js';
+import { Progress, BELTS } from './goals.js';
+import { Race, Ghost, RACE } from './race.js';
+import { Locker } from './locker.js';
+import { MountainMap } from './map.js';
+import * as hud from './hud.js';
 
 // Pick a run with #peak-to-creek or ?course=peak-to-creek; free ride by default.
 const COURSE_ID = location.hash.slice(1) || new URLSearchParams(location.search).get('course') || 'freeride';
 const $ = id => document.getElementById(id);
+const store = {
+  get(k, or) { try { return localStorage.getItem(`peakrush.${k}`) ?? or; } catch { return or; } },
+  set(k, v) { try { localStorage.setItem(`peakrush.${k}`, v); } catch { /* private mode: fine */ } },
+};
+const buzz = ms => { try { navigator.vibrate?.(ms); } catch { /* not allowed: fine */ } };
 
 // ---------- Renderer, scene, camera ----------
-// The look of everything (sun, shadows, sky, snow) is set up in gfx.js.
-const renderer = new THREE.WebGLRenderer({ canvas: $('game'), antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, QUALITY.pixelRatio));
+const renderer = new THREE.WebGLRenderer({ canvas: $('game'), antialias: true, powerPreference: 'high-performance' });
+let sharpness = Math.min(window.devicePixelRatio, QUALITY.pixelRatio);
+renderer.setPixelRatio(sharpness);
 // Film-like response to bright light: sunlit snow stays detailed instead of going flat white.
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = SKY.exposure;
 renderer.autoClear = false;   // two passes a frame: the far mountains, then the ski area
 const scene = new THREE.Scene();
-// Distant slopes fade into the air (see installAir in gfx.js). The density
-// scales how thick the air is: 1 = a clear spring day.
-scene.fog = new THREE.FogExp2(0xffffff, 1);
+// Distant slopes fade into the air (see installAir in gfx.js). 1 = a clear day.
+scene.fog = new THREE.FogExp2(0xffffff, SKY.air);
 const camera = new THREE.PerspectiveCamera(55, 1, 0.3, QUALITY.viewDistance);
 const lights = makeLights(scene, renderer);
+let terrain, course, rider, rig, snow, snowfall, halos, ring, streaks, trail, ground, sky, backdrop, locker, map, race, ghost;
 
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  if (spray) spray.setSize(h * renderer.getPixelRatio());
+  for (const f of [snow, snowfall, halos]) if (f) f.setSize(h * renderer.getPixelRatio(), camera.fov);
 }
 window.addEventListener('resize', resize);
 
-let sky, backdrop;   // made once the mountain is known (see init)
-
-// ---------- Controls ----------
-const keys = new Set();
-const touch = { left: false, right: false, jump: false, brake: false, tuck: false };
-const KEYMAP = {
-  ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
-  ArrowUp: 'tuck', KeyW: 'tuck', ArrowDown: 'brake', KeyS: 'brake', Space: 'jump',
-};
-window.addEventListener('keydown', e => {
-  if (KEYMAP[e.code]) { keys.add(KEYMAP[e.code]); e.preventDefault(); }
-  if (e.code === 'KeyR') restart();
-  if (e.code === 'Escape') { if (game.state === 'intro' && game.resumeState) resume(); else openMenu(); }
-  if (e.code === 'KeyL' || (e.code === 'KeyE')) boardLift();
-  if (e.code === 'Space' && game.state === 'riding') skipRide();
-  if (e.code === 'Enter' && (game.state === 'intro' || game.state === 'finished')) begin();
-});
-window.addEventListener('keyup', e => { if (KEYMAP[e.code]) keys.delete(KEYMAP[e.code]); });
-window.addEventListener('blur', () => keys.clear());
-document.querySelectorAll('[data-touch]').forEach(btn => {
-  const k = btn.dataset.touch;
-  const on = e => { touch[k] = true; btn.classList.add('down'); e.preventDefault(); };
-  const off = e => { touch[k] = false; btn.classList.remove('down'); e.preventDefault(); };
-  btn.addEventListener('pointerdown', on);
-  btn.addEventListener('pointerup', off);
-  btn.addEventListener('pointercancel', off);
-  btn.addEventListener('pointerleave', off);
-});
-function readInput() {
-  const held = k => keys.has(k) || touch[k];
-  return {
-    steer: (held('right') ? 1 : 0) - (held('left') ? 1 : 0),
-    jump: held('jump'),
-    brake: held('brake') || game.state === 'finished',
-    tuck: held('tuck'),
-  };
-}
-
 // ---------- Game state ----------
 const sound = new Sound();
-const game = { state: 'loading', time: 0, stars: 0, routeIndex: 0, toastTimer: 0, spawn: 0,
-  gnar: 0, combo: 1, lastTrick: -99, resumeState: null };
-let terrain, course, rider, spray, trail, ground;
-resize();
+// state: loading, intro (menu), locker, countdown, playing, riding (a lift), finished, photo
+const game = { state: 'loading', mode: 'cruise', time: 0, stars: 0, streak: 0, lastStar: -9, routeIndex: 0, spawn: 0, gnar: 0, resumeState: null,
+  crashes: 0, bestChain: 0, bestTrick: null, topSpeed: 0, seen: new Set(), count: 0 };
+const chain = new Chain({
+  change: () => hud.showChain(chain),
+  full: () => { hud.feed('Full Stoke', 0, 'small'); sound.stokeFull(); },
+  bank: (points, mult, count) => {
+    game.gnar += points; game.bestChain = Math.max(game.bestChain, points);
+    hud.endChain('banked', points); setTimeout(hud.bumpScore, 620);
+    sound.trick(points, mult);
+    progress.event({ type: 'bank', points, mult, count, total: game.gnar });
+  },
+  lost: points => { if (points) hud.endChain('lost', points); },
+});
+const progress = new Progress({
+  goal: text => { hud.card(text, 'Goal done', 'goal'); sound.goal(); },
+  belt: (belt, unlocks) => {
+    hud.card(`${belt.name} belt`, unlocks.length ? `Unlocked: ${unlocks.map(u => u[2]).join(', ')}` : '', 'belted', belt.color);
+    sound.levelUp();
+  },
+});
+const setState = s => {
+  game.state = s;
+  const b = document.body.classList;
+  b.toggle('menu', s === 'intro' || s === 'loading'); b.toggle('in-locker', s === 'locker'); b.toggle('in-photo', s === 'photo');
+  b.toggle('finished', s === 'finished'); b.toggle('lifting', s === 'riding');
+};
+const inPlay = () => game.state === 'playing' || game.state === 'countdown' || game.state === 'riding';
 
-function fmtTime(t) {
-  const m = Math.floor(t / 60), s = t - m * 60;
-  return `${m}:${s.toFixed(1).padStart(4, '0')}`;
-}
+// ---------- Controls ----------
+const controls = new Controls((code, e) => {
+  const s = game.state;
+  const box = [...document.querySelectorAll('.panel:not(#intro):not(#finish):not(#locker)')].find(p => !p.hidden);
+  if (code === 'Escape') {
+    if (box) return closeBox(box);
+    if (s === 'photo') photo(false); else if (s === 'locker') openLocker(false); else if (s === 'intro' && game.resumeState) resume(); else if (s !== 'intro') openMenu();
+  } else if (box) return;
+  else if (code === 'KeyR' && (inPlay() || s === 'finished')) { if (s === 'finished') begin(); else restart(); }
+  else if (code === 'KeyL' || code === 'KeyE') boardLift();
+  else if (code === 'KeyP' && (inPlay() || s === 'photo' || s === 'finished')) photo(s !== 'photo');
+  else if (code === 'KeyM' && inPlay()) openMap();
+  else if (code === 'Space' && s === 'riding') skipRide();
+  else if (code === 'Enter' && e?.target?.tagName !== 'BUTTON' && e?.target?.tagName !== 'SELECT') { if (s === 'intro') (game.resumeState ? resume : begin)(); else if (s === 'finished' && performance.now() - game.doneAt > 900) begin(); }
+}, inPlay);
 
-function toast(text) {
-  const el = $('toast');
-  el.textContent = text;
-  el.classList.remove('show');
-  void el.offsetWidth;
-  el.classList.add('show');
-}
-
+// ---------- Starting, stopping, menus ----------
 // Put the rider at (x, z) facing downhill, first stepping downhill until clear
 // of lift stations and buildings (many drop-in spots are at a lift's top).
 function placeClear(x, z) {
@@ -106,161 +118,164 @@ function placeClear(x, z) {
   const n = terrain.normalAt(x, z), d = Math.hypot(n.x, n.z) || 1;
   rider.place(x, z, n.x / d || 0, n.z / d || 1, 0);
 }
-
-function restart() {
-  if (!course) return;
-  ride = null;
-  rider.seated = false;
+function endRide() {
+  ride = null; rider.seated = false;
   course.lifts.carry(null);
   $('lift-skip').hidden = true;
-  if (game.state === 'riding') game.state = 'playing';
-  if (course.route) {
-    const s = course.route.at(0), a = course.route.at(25);
-    const dx = a.x - s.x, dz = a.z - s.z, d = Math.hypot(dx, dz);
-    rider.place(s.x, s.z, dx / d, dz / d, 0);
-  } else {
-    // Free ride: drop in at the chosen spot, facing downhill.
-    const sp = course.spawns[game.spawn] || course.spawns[0];
-    placeClear(sp.x, sp.z);
-  }
-  resetStarMatrices();
-  game.stars = 0; game.time = 0; game.routeIndex = 0;
-  game.gnar = 0; game.combo = 1; game.lastTrick = -99;
-  rider.events.length = 0;
-  havePrev = false;
-  trail.clear();
-  $('finish').hidden = true;
-  if (game.state === 'finished') game.state = 'playing';
-  snapCamera();
 }
 
-// Main menu: pauses the game. Resume carries on; Drop in starts the run over.
+// Back to the start of the run (or the drop-in spot), with a clean slate.
+function restart() {
+  if (!course) return;
+  endRide();
+  if (course.route) {
+    const s = course.route.at(0), a = course.route.at(25), dx = a.x - s.x, dz = a.z - s.z, d = Math.hypot(dx, dz);
+    rider.place(s.x, s.z, dx / d, dz / d, 0);
+  } else {
+    const sp = course.spawns[game.spawn] || course.spawns[0];
+    if (sp.dx !== undefined) { const d = Math.hypot(sp.dx, sp.dz); rider.place(sp.x, sp.z, sp.dx / d, sp.dz / d, 0); }
+    else placeClear(sp.x, sp.z);
+    game.seen = new Set();
+  }
+  for (const st of course.stars) st.got = -1;
+  Object.assign(game, { stars: 0, streak: 0, lastStar: -9, time: 0, routeIndex: 0, gnar: 0, crashes: 0, bestChain: 0, bestTrick: null, topSpeed: 0 });
+  chain.reset(); chain.stoke = 0; hud.showChain(chain); $('chain').classList.remove('on', 'banked', 'lost');
+  rider.events.length = 0; rider.cheer = 0;
+  havePrev = false; acc = 0;
+  trail.clear();
+  $('finish').hidden = true;
+  const racing = game.mode === 'race';
+  if (course.route) { course.gateGroup.visible = racing; course.starMesh.visible = !racing; }
+  halos.points.visible = !racing;
+  if (race) { race.reset(); if (racing && race.best) { ghost.load(race.best, rider.outfit); } else ghost.load(null); }
+  rig.snap(rider);
+  if (inPlay() || game.state === 'finished') { rig.mode = 'chase'; rig.snap(rider); startRun(); }
+}
+// A race counts you in; otherwise you just go.
+function startRun() {
+  sound.setMood('ride');
+  if (game.mode === 'race') { setState('countdown'); game.count = 3.4; game.counted = 4; }
+  else setState('playing');
+}
+
 function openMenu() {
   if (game.state === 'intro' || game.state === 'loading') return;
-  if (game.state === 'locker') { openLocker(false); return; }
   game.resumeState = game.state === 'finished' ? null : game.state;
-  game.state = 'intro';
-  $('finish').hidden = true;
-  $('intro').hidden = false;
+  setState('intro');
+  $('finish').hidden = true; $('intro').hidden = false;
   $('resume').hidden = !game.resumeState;
-  $('drop').textContent = 'Restart run';
-  game.restartOnDrop = true;
-  keys.clear();
+  $('drop').textContent = 'Start over';
+  if (!game.resumeState) $('drop').textContent = 'Drop in';
+  controls.clear();
+  hud.menuProgress(progress, BELTS);
+  sound.ui('open'); sound.setMood('title');
+  if (!ride) rig.go('title', 1.4);
+  progress.save();
 }
 function resume() {
   $('intro').hidden = true;
-  game.state = game.resumeState || 'playing';
+  setState(game.resumeState || 'playing');
   game.resumeState = null;
-  last = performance.now();
+  sound.ui('close'); sound.setMood(ride ? 'lift' : 'ride');
+  rig.go(ride && ride.lift.type !== 'gondola' ? 'chair' : 'chase', 0.9);
 }
-
+// Drop in: from the menu, or straight back in from the finish.
 function begin() {
-  if (game.restartOnDrop) {
-    // Coming from the main menu: start the run over.
-    game.restartOnDrop = false;
-    game.resumeState = null;
-    restart();
-  }
-  $('resume').hidden = true;
-  sound.start();
+  if ($('drop').disabled) return;
+  sound.start(); sound.ui('tap');
   document.activeElement?.blur();
-  $('intro').hidden = true;
-  $('locker').hidden = true;
-  if (game.state === 'finished') restart();
-  game.state = 'playing';
+  const fromMenu = game.state === 'intro' && !game.resumeState;
+  game.resumeState = null;
+  $('intro').hidden = true; $('locker').hidden = true;
+  restart();
+  rig.mode = fromMenu ? 'title' : 'chase';
+  if (fromMenu) { rig.update(0, rider); rig.go('chase', game.mode === 'race' ? 2.2 : 1.5); }
+  startRun();
 }
 
-// ---------- Camera ----------
-const camDir = new THREE.Vector3(0, 0, 1);
-const camTarget = new THREE.Vector3();
-function snapCamera() {
-  rider.forward(camDir);
-  updateCamera(1, true);
+function openBox(id) { sound.ui('open'); $(id).hidden = false; document.body.classList.add('boxed'); controls.clear(); if (inPlay()) { game.heldState = game.state; game.state = 'paused'; sound.setPaused(true); } }
+function closeBox(box) { sound.ui('close'); box.hidden = true; document.body.classList.remove('boxed'); if (game.heldState) { game.state = game.heldState; game.heldState = null; sound.setPaused(false); } }
+function openMap() {
+  map.open(rider, i => {
+    game.spawn = i; $('spawn-pick').value = i;
+    game.heldState = null; sound.setPaused(false); $('map').hidden = true; document.body.classList.remove('boxed');
+    if (game.state === 'paused') game.state = 'playing';
+    if (game.state === 'intro') { game.resumeState = null; begin(); } else restart();
+  });
+  openBox('map');
 }
-// On a chairlift: a three-quarter view from behind and to the side, so you see
-// the rider sitting with the board hanging, and the lift line ahead.
-function chairCamera(dt) {
-  const p = rider.p, d = ride.lift.dir;
-  // beside the chair, slightly ahead, looking back across at the rider and up the line
-  const want = new THREE.Vector3(p.x + d.x * 1.2 + d.z * 4.6, p.y + 1.0, p.z + d.z * 1.2 - d.x * 4.6);
-  camera.position.copy(want); // locked to the chair, which moves smoothly anyway
-  camera.lookAt(p.x + d.x * 1.5, p.y + 0.3, p.z + d.z * 1.5);
-  if (camera.fov !== 60) { camera.fov = 60; camera.updateProjectionMatrix(); }
-  sky.position.copy(camera.position);
+function openLocker(open) {
+  $('locker').hidden = !open; $('intro').hidden = open;
+  setState(open ? 'locker' : 'intro');
+  sound.ui(open ? 'open' : 'close');
+  if (open) locker.open();
+  rig.go(open ? 'locker' : 'title', 0.9);
 }
 
-// In the locker, look at the rider from the front so you can see the outfit.
-function lockerCamera(t) {
-  const p = rider.p, f = rider.forward();
-  const ang = Math.sin(t * 0.4) * 0.5;               // slow sway
-  const side = new THREE.Vector3(-f.z, 0, f.x);      // the rider's toe side
-  const goofy = (rider.outfit.stance === 'goofy' ? -1 : 1) * (rider.sw ? -1 : 1);
-  const dir = side.multiplyScalar(goofy).applyAxisAngle(_yAxis, ang);
-  camera.position.set(p.x + dir.x * 3.6, p.y + 1.6, p.z + dir.z * 3.6);
-  camera.lookAt(p.x, p.y + 0.9, p.z);
-  // Shift the picture so the rider sits in the space the panel leaves free:
-  // to the right of it on wide screens, above it when it's a bottom sheet.
-  const w = window.innerWidth, h = window.innerHeight;
-  if (w > 560) camera.setViewOffset(w, h, -w * 0.24, 0, w, h);
-  else camera.setViewOffset(w, h, 0, h * 0.22, w, h);
-  camera.fov = 50;
-  camera.updateProjectionMatrix();
-  sky.position.copy(camera.position);
+// ---------- Photo mode ----------
+// Freezes the world so you can walk the camera round the rider.
+function photo(on) {
+  if (on) {
+    game.photoFrom = game.state; setState('photo'); $('photobar').hidden = false; $('finish').hidden = true;
+    const d = new THREE.Vector3().subVectors(camera.position, rider.p), f = rider.forward(), way = (rider.outfit.stance === 'goofy' ? -1 : 1) * (rider.sw ? -1 : 1);
+    rig.orbit.a = Math.atan2(d.x, d.z) - Math.atan2(-f.z * way, f.x * way); rig.orbit.up = 0.25; rig.orbit.r = 5;
+    rig.go('photo', 0.6); sound.setPaused(true);
+  } else {
+    setState(game.photoFrom); $('photobar').hidden = true; sound.setPaused(false);
+    if (game.state === 'finished') $('finish').hidden = false;
+    rig.go(game.state === 'finished' ? 'finish' : ride && ride.lift.type !== 'gondola' ? 'chair' : 'chase', 0.6);
+  }
+  controls.clear();
 }
-function updateCamera(dt, snap = false) {
-  if (camera.view && camera.view.enabled) camera.clearViewOffset();
-  if (ride && ride.lift.type !== 'gondola') { chairCamera(dt); return; }
-  const p = rider.p, v = rider.v;
-  const hs = Math.hypot(v.x, v.z);
-  // On a lift, look up the lift line; otherwise follow the direction of travel.
-  const want = ride ? new THREE.Vector3(ride.lift.dir.x, 0, ride.lift.dir.z)
-    : hs > 2 ? new THREE.Vector3(v.x / hs, 0, v.z / hs) : rider.forward();
-  camDir.lerp(want, snap ? 1 : 1 - Math.exp(-2.5 * dt)).normalize();
-  const speed = v.length();
-  const dist = 6.5 + Math.min(speed, 40) * 0.06;
-  const height = 2.4 + Math.min(speed, 40) * 0.025;
-  const desired = new THREE.Vector3(p.x - camDir.x * dist, p.y + height, p.z - camDir.z * dist);
-  const floor = terrain.groundHeight(desired.x, desired.z) + 1.4;
-  if (desired.y < floor) desired.y = floor;
-  if (snap) camera.position.copy(desired);
-  else camera.position.lerp(desired, 1 - Math.exp(-7 * dt));
-  const gMin = terrain.groundHeight(camera.position.x, camera.position.z) + 1.0;
-  if (camera.position.y < gMin) camera.position.y = gMin;
-  camTarget.set(p.x + camDir.x * 5, p.y + 1.1, p.z + camDir.z * 5);
-  camera.lookAt(camTarget);
-  // A narrow lens keeps slopes looking as steep as they are; a wide one flattens them.
-  const fov = 55 + Math.min(10, speed * 0.25);
-  if (Math.abs(camera.fov - fov) > 0.05) { camera.fov += (fov - camera.fov) * Math.min(1, dt * 3); camera.updateProjectionMatrix(); }
-  sky.position.copy(camera.position);
+const fingers = new Map();
+$('game').addEventListener('pointerdown', e => { if (game.state === 'photo') fingers.set(e.pointerId, [e.clientX, e.clientY]); });
+window.addEventListener('pointermove', e => {
+  const was = fingers.get(e.pointerId);
+  if (!was || game.state !== 'photo') return;
+  const o = rig.orbit;
+  if (fingers.size === 2) {
+    const other = [...fingers].find(([id]) => id !== e.pointerId)[1], d = p => Math.hypot(p[0] - other[0], p[1] - other[1]);
+    o.r = THREE.MathUtils.clamp(o.r * d(was) / Math.max(20, d([e.clientX, e.clientY])), 1.4, 16);
+  } else { o.a -= (e.clientX - was[0]) * 0.007; o.up = THREE.MathUtils.clamp(o.up + (e.clientY - was[1]) * 0.005, -0.5, 1.35); }
+  fingers.set(e.pointerId, [e.clientX, e.clientY]);
+});
+for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, e => fingers.delete(e.pointerId));
+$('game').addEventListener('wheel', e => { if (game.state === 'photo') rig.orbit.r = THREE.MathUtils.clamp(rig.orbit.r * Math.exp(e.deltaY * 0.001), 1.4, 16); }, { passive: true });
+async function savePhoto() {
+  draw();                                                // the picture has to be fresh to be copied
+  const blob = await new Promise(done => $('game').toBlob(done, 'image/jpeg', 0.93));
+  const file = new File([blob], 'peak-rush.jpg', { type: 'image/jpeg' });
+  // Phones: the share sheet, where you can save it to your photos. Computers: a download.
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (err) { if (err.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
 // ---------- Stars ----------
-const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _v = new THREE.Vector3();
-const _yAxis = new THREE.Vector3(0, 1, 0);
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _v = new THREE.Vector3(), _yAxis = new THREE.Vector3(0, 1, 0);
 // Where the rider's body was last frame. Stars are collected anywhere along the
 // path between then and now, so fast riders on slow phones don't skip past them.
-const bodyNow = new THREE.Vector3(), bodyPrev = new THREE.Vector3();
+const bodyNow = new THREE.Vector3(), bodyPrev = new THREE.Vector3(), feetPrev = new THREE.Vector3();
 let havePrev = false;
-const STAR_REACH = 2.5;
+const STAR_REACH = 2.5, STAR_SIZE = 1.15;
 function distToPath(st, a, b) {
-  const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
-  const len2 = abx * abx + aby * aby + abz * abz;
-  let t = len2 > 0 ? ((st.x - a.x) * abx + (st.y - a.y) * aby + (st.z - a.z) * abz) / len2 : 0;
-  t = Math.max(0, Math.min(1, t));
+  const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z, len2 = abx * abx + aby * aby + abz * abz;
+  const t = len2 > 0 ? THREE.MathUtils.clamp(((st.x - a.x) * abx + (st.y - a.y) * aby + (st.z - a.z) * abz) / len2, 0, 1) : 0;
   return Math.hypot(a.x + abx * t - st.x, a.y + aby * t - st.y, a.z + abz * t - st.z);
 }
 // Stars are sorted into 100 m squares so each frame only the ones near the
-// rider are checked and animated; the rest keep their last position.
+// rider are checked and animated.
 let starGrid = null;
 function starsNear(x, z, r) {
   if (!starGrid) {
     starGrid = new Map();
-    course.stars.forEach((st, i) => {
-      st.i = i;
+    for (const st of course.stars) {
       const k = `${Math.floor(st.x / 100)},${Math.floor(st.z / 100)}`;
       if (!starGrid.has(k)) starGrid.set(k, []);
       starGrid.get(k).push(st);
-    });
+    }
   }
   const out = [], n = Math.ceil(r / 100), ci = Math.floor(x / 100), cj = Math.floor(z / 100);
   for (let b = -n; b <= n; b++) for (let a = -n; a <= n; a++) {
@@ -269,313 +284,272 @@ function starsNear(x, z, r) {
   }
   return out;
 }
-function resetStarMatrices() {
-  course.stars.forEach(st => { st.got = -1; });
+function collect(st, now) {
+  st.got = now;
+  game.stars++;
+  game.streak = now - game.lastStar < 2.2 ? game.streak + 1 : 1;
+  game.lastStar = now;
+  sound.star(game.streak);
+  snow.twinkle(st.x, st.y, st.z, 9, 3.5);
+  chain.spice(0, STOKE.star, 0.35);
+  progress.event({ type: 'star', streak: game.streak });
 }
-// Stars are packed into the first slots of the instanced mesh each frame;
-// collected ones are left out.
-// On a course every star is drawn (a few hundred); free ride draws those within 900 m.
-const starDraw = () => (course.route ? 1e6 : 900);
+// Stars are packed into the first slots of one instanced mesh each frame.
 function updateStars(now) {
+  const mesh = course.starMesh;
   bodyNow.copy(rider.p).addScaledVector(rider.n, 0.9);
   if (!havePrev) { bodyPrev.copy(bodyNow); havePrev = true; }
-  const mesh = course.starMesh;
-  _q.setFromAxisAngle(_yAxis, now * 3);
+  halos.begin();
   let n = 0;
-  for (const st of (course.route ? course.stars : starsNear(rider.p.x, rider.p.z, starDraw()))) {
-    if (st.got < 0 && rider.crashed <= 0 && game.state === 'playing') {
-      if (distToPath(st, bodyPrev, bodyNow) < STAR_REACH) {
-        st.got = now;
-        game.stars++;
-        sound.star();
+  if (mesh.visible) {
+    _q.setFromAxisAngle(_yAxis, now * 2.6);
+    // On a course every star is drawn (a few hundred); free ride draws those within 900 m.
+    for (const st of (course.route ? course.stars : starsNear(rider.p.x, rider.p.z, 900))) {
+      if (st.got < 0 && rider.crashed <= 0 && game.state === 'playing' && distToPath(st, bodyPrev, bodyNow) < STAR_REACH) collect(st, now);
+      if (st.got >= 0) {
+        const e = now - st.got;
+        if (e > 0.2) continue;                             // collected: gone
+        _s.setScalar(STAR_SIZE * (1 - e * 5) * 0.7); _v.set(st.x, st.y, st.z).lerp(bodyNow, e * 4);
+      } else {
+        _s.setScalar(STAR_SIZE); _v.set(st.x, st.y + Math.sin(now * 2 + st.i) * 0.12, st.z);
+        halos.add(_v.x, _v.y, _v.z);
       }
+      mesh.setMatrixAt(n++, _m.compose(_v, _q, _s));
     }
-    if (st.got >= 0) {
-      const e = now - st.got;
-      if (e > 0.22) continue; // collected: gone
-      _s.setScalar(1.35 + e * 5);
-      _m.compose(_v.set(st.x, st.y + e * 8, st.z), _q, _s);
-    } else {
-      _s.setScalar(1.35);
-      _m.compose(_v.set(st.x, st.y + Math.sin(now * 2 + st.i) * 0.12, st.z), _q, _s);
-    }
-    mesh.setMatrixAt(n++, _m);
   }
-  mesh.count = n;
-  mesh.instanceMatrix.needsUpdate = true;
+  mesh.count = n; mesh.instanceMatrix.needsUpdate = true;
+  halos.end();
   bodyPrev.copy(bodyNow);
 }
 
-// ---------- Locker: clothes and board ----------
-let outfit = null;
-function buildLocker() {
-  outfit = { ...rider.outfit };
-  const body = $('locker-body');
-  body.textContent = '';
-  const hex = n => '#' + n.toString(16).padStart(6, '0');
-  const apply = () => { rider.setOutfit({ ...outfit }); saveOutfit(outfit); buildLocker(); };
-  const row = (label, el) => {
-    const r = document.createElement('div'); r.className = 'row';
-    const l = document.createElement('div'); l.className = 'label'; l.textContent = label;
-    r.append(l, el); body.append(r);
-  };
-  const swatches = (key, group) => {
-    const wrap = document.createElement('div'); wrap.className = 'swatches';
-    for (const [name, c] of Object.entries(COLORS[group])) {
-      const b = document.createElement('button');
-      b.className = 'swatch'; b.style.background = hex(c); b.title = name;
-      b.setAttribute('aria-label', name);
-      b.setAttribute('aria-pressed', String(outfit[key] === name));
-      b.onclick = () => { outfit[key] = name; apply(); };
-      wrap.append(b);
-    }
-    return wrap;
-  };
-  const chips = (key, options) => {
-    const wrap = document.createElement('div'); wrap.className = 'chips';
-    for (const [value, label] of options) {
-      const b = document.createElement('button');
-      b.className = 'chip'; b.textContent = label;
-      b.setAttribute('aria-pressed', String(outfit[key] === value));
-      b.onclick = () => { outfit[key] = value; apply(); };
-      wrap.append(b);
-    }
-    return wrap;
-  };
-  row('Top', chips('top', [['jacket', 'Jacket'], ['hoodie', 'Hoodie']]));
-  row(outfit.top === 'hoodie' ? 'Hoodie colour' : 'Jacket colour', swatches('jacket', 'jacket'));
-  row('Pants', swatches('pants', 'pants'));
-  row('On your head', chips('headwear', [['helmet', 'Helmet'], ['beanie', 'Beanie']]));
-  row(outfit.headwear === 'beanie' ? 'Beanie colour' : 'Helmet colour', swatches('head', 'head'));
-  row('Goggle lens', swatches('lens', 'lens'));
-  row('Face mask', chips('mask', [['none', 'None'], ['gaiter', 'Neck gaiter'], ['balaclava', 'Balaclava']]));
-  if (outfit.mask !== 'none') row('Mask colour', swatches('maskColor', 'mask'));
-  row('Pack', chips('pack', [[false, 'None'], [true, 'Avalanche airbag pack']]));
-  // Boards, with what each one does to the riding.
-  const boards = document.createElement('div'); boards.className = 'boards';
-  const bar = v => Math.round(Math.min(1, Math.max(0.1, (v - 0.6) / 0.9)) * 100);
-  for (const [id, b] of Object.entries(BOARDS)) {
-    const card = document.createElement('button');
-    card.className = 'boardcard';
-    card.setAttribute('aria-pressed', String(outfit.board === id));
-    const st = b.stats;
-    card.innerHTML = `<strong></strong><span></span><div class="stats">
-      <span>Turning</span><i><b style="width:${bar(st.turn)}%"></b></i>
-      <span>Edge grip</span><i><b style="width:${bar(st.grip)}%"></b></i>
-      <span>Spins</span><i><b style="width:${bar(st.spin)}%"></b></i>
-      <span>Speed</span><i><b style="width:${bar(2 - st.drag)}%"></b></i>
-      <span>Pop</span><i><b style="width:${bar(st.pop)}%"></b></i></div>`;
-    card.querySelector('strong').textContent = b.name;
-    card.querySelector('span').textContent = b.blurb;
-    card.onclick = () => { outfit.board = id; apply(); };
-    boards.append(card);
-  }
-  row('Board', boards);
-  row('Board colour', swatches('boardColor', 'board'));
-  row('Top sheet stripe', swatches('accent', 'accent'));
-  row('Stance', chips('stance', [['regular', 'Regular (left foot forward)'], ['goofy', 'Goofy (right foot forward)']]));
-}
-function openLocker(open) {
-  $('locker').hidden = !open;
-  $('intro').hidden = open;
-  game.state = open ? 'locker' : 'intro';
-  document.body.classList.toggle('in-locker', open);
-  if (!open) snapCamera();
-}
-
-// ---------- Minimap ----------
-// A small map of the whole mountain: shaded relief, forest, the course line
-// and drop-in spots, with your position and heading on top.
-let mini = null;
-function buildMinimap() {
-  const cv = $('minimap');
-  const scale = 4; // terrain cells per minimap pixel
-  const w = Math.floor(terrain.W / scale), h = Math.floor(terrain.H / scale);
-  cv.width = w; cv.height = h;
-  const base = document.createElement('canvas');
-  base.width = w; base.height = h;
-  const g = base.getContext('2d');
-  const img = g.createImageData(w, h);
-  for (let j = 0; j < h; j++) {
-    for (let i = 0; i < w; i++) {
-      const ti = i * scale, tj = j * scale;
-      const dx = terrain.at(ti + 1, tj) - terrain.at(ti - 1, tj);
-      const dz = terrain.at(ti, tj + 1) - terrain.at(ti, tj - 1);
-      const shade = Math.max(0.35, Math.min(1.1, 0.8 + (-dx + dz) * 0.02));
-      const f = terrain.forestAt(ti * terrain.cell, tj * terrain.cell);
-      const k = (j * w + i) * 4;
-      img.data[k] = (235 - 165 * f) * shade;
-      img.data[k + 1] = (240 - 140 * f) * shade;
-      img.data[k + 2] = (250 - 160 * f) * shade;
-      img.data[k + 3] = 255;
-    }
-  }
-  g.putImageData(img, 0, 0);
-  const px = v => v / terrain.cell / scale;
-  if (course.route) {
-    g.strokeStyle = '#ff2d95'; g.lineWidth = 2; g.beginPath();
-    course.route.p.forEach((p, i) => (i ? g.lineTo(px(p.x), px(p.z)) : g.moveTo(px(p.x), px(p.z))));
-    g.stroke();
-  }
-  g.fillStyle = '#1d4ed8';
-  // Lifts: red lines, like on a trail map
-  g.strokeStyle = '#e11d48'; g.lineWidth = 1.2;
-  for (const L of course.lifts.lifts) {
-    g.beginPath();
-    L.st.forEach((p, i) => (i ? g.lineTo(px(p.x), px(p.z)) : g.moveTo(px(p.x), px(p.z))));
-    g.stroke();
-  }
-  for (const sp of course.spawns) { g.beginPath(); g.arc(px(sp.x), px(sp.z), 2.5, 0, Math.PI * 2); g.fill(); }
-  mini = { cv, ctx: cv.getContext('2d'), base, px };
-}
-function drawMinimap() {
-  if (!mini) return;
-  const { ctx, base, px } = mini;
-  ctx.drawImage(base, 0, 0);
-  const x = px(rider.p.x), z = px(rider.p.z);
-  const f = rider.forward();
-  ctx.fillStyle = '#ffc531'; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(x + f.x * 7, z + f.z * 7);
-  ctx.lineTo(x - f.x * 4 - f.z * 4, z - f.z * 4 + f.x * 4);
-  ctx.lineTo(x - f.x * 4 + f.z * 4, z - f.z * 4 - f.x * 4);
-  ctx.closePath(); ctx.fill(); ctx.stroke();
-}
-
-// ---------- HUD ----------
-function updateHud() {
-  $('gnar').textContent = game.gnar.toLocaleString();
-  const comboLive = game.combo > 1 && performance.now() / 1000 - game.lastTrick < GNAR.comboWindow;
-  $('combo').textContent = comboLive ? `×${game.combo}` : '';
-  $('stars').textContent = course.route ? `${game.stars} / ${course.stars.length}` : `${game.stars}`;
-  $('speed').textContent = Math.round(rider.speed() * 3.6);
-  $('elev').textContent = Math.round(rider.p.y + terrain.base);
-  $('clock').textContent = fmtTime(game.time);
-  if (course.route) {
-    const left = Math.max(0, course.route.length - course.route.s[game.routeIndex]);
-    $('togo').textContent = left > 1000 ? `${(left / 1000).toFixed(1)} km` : `${Math.round(left)} m`;
-  } else {
-    // Free ride: name the nearest landmark instead of distance to go.
-    let best = null, bd = Infinity;
-    for (const sp of course.spawns) {
-      const d = (sp.x - rider.p.x) ** 2 + (sp.z - rider.p.z) ** 2;
-      if (d < bd) { bd = d; best = sp; }
-    }
-    $('togo').textContent = best ? best.name : '';
-    $('togo-label').textContent = '';
-    $('togo-pre').textContent = 'near';
-  }
-  drawMinimap();
-  $('charge').style.transform = `scaleX(${rider.charge})`;
-  $('charge').parentElement.style.opacity = rider.charge > 0 ? 1 : 0;
-}
-
-// ---------- Gnar points ----------
-// Airtime and spins score on a clean landing. Land tricks within COMBO_WINDOW
-// seconds of each other to build a multiplier; a wipeout loses the trick and the combo.
-const GNAR = {
-  minAir: 0.6,            // seconds: shorter hops don't score
-  airPoints: t => Math.round(60 * Math.pow(t, 1.6)),        // 1 s = 60, 2 s = 182, 3 s = 349
-  spinPoints: { 180: 150, 360: 400, 540: 750, 720: 1200, 900: 1800, 1080: 2500 },
-  grabPoints: 120,        // holding a grab (tuck in the air) for at least grabMin seconds
-  grabMin: 0.4,
-  comboWindow: 4,         // seconds
-  maxCombo: 4,
-};
-function spinScore(deg) {
-  if (deg < 180) return 0;
-  return GNAR.spinPoints[deg] ?? 2500 + (deg - 1080) / 180 * 800;
-}
-function scoreLanding(e, now) {
-  const air = e.air >= GNAR.minAir ? GNAR.airPoints(e.air) : 0;
-  const spin = spinScore(e.spin);
-  const grab = e.grab >= GNAR.grabMin && (air || spin) ? GNAR.grabPoints : 0;
-  if (!air && !spin) return;
-  game.combo = now - game.lastTrick < GNAR.comboWindow ? Math.min(GNAR.maxCombo, game.combo + 0.5) : 1;
-  game.lastTrick = now;
-  const pts = Math.round((air + spin + grab) * game.combo);
-  game.gnar += pts;
-  const what = [e.spin >= 180 ? `${e.spin}` : '', grab ? 'Indy' : '', e.heavy ? 'heavy landing' : '', e.air >= GNAR.minAir ? `${e.air.toFixed(1)} s air` : '']
-    .filter(Boolean).join(' · ');
-  toastHtml(what, `+${pts.toLocaleString()} gnar${game.combo > 1 ? ` ×${game.combo}` : ''}`);
-}
-function toastHtml(what, pts) {
-  const el = $('toast');
-  el.textContent = '';
-  const a = document.createElement('span'); a.className = 'what'; a.textContent = what;
-  const b = document.createElement('span'); b.className = 'pts'; b.textContent = pts;
-  el.append(a, b);
-  el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
-}
-
-function handleEvents(now) {
+// ---------- What just happened? ----------
+// The physics leaves notes about each jump, landing, grind and near miss. Here
+// they turn into points, sounds, snow and shaking.
+function handleEvents() {
   for (const e of rider.events) {
-    if (e === 'jump') sound.jump();
-    else if (e === 'crash') {
-      sound.crash(); toast('Wipeout!');
-      game.combo = 1; game.lastTrick = -99;
-    } else if (e.type === 'land') { sound.land(); scoreLanding(e, now); }
+    if (e.type === 'jump') {
+      sound.jump(e.power);
+      if (e.perfect) { chain.spice(SCORE.perfectPop, STOKE.pop, 0.8); hud.feed('Perfect pop', 0, 'small'); }
+      if (e.power > 0.3) snow.burst(rider.p, rider.v, 0.18);
+    } else if (e.type === 'grab') sound.grab();
+    else if (e.type === 'land') landed(e);
+    else if (e.type === 'grind') { sound.grindStart(e.kind); rig.shake(0.18); buzz(12); }
+    else if (e.type === 'grindEnd') {
+      sound.grindEnd();
+      if (e.dist > 2) { const name = describeGrind(e); hud.feed(name, chain.trick(name, grindPoints(e))); }
+      progress.event({ type: 'grind', dist: e.dist, kind: e.kind });
+    } else if (e.type === 'carve') {
+      chain.spice(SCORE.carve(e.time), STOKE.carve, 1.6);
+      if (e.time > 1.3) hud.feed('Deep carve', 0, 'small');
+      progress.event(e);
+    } else if (e.type === 'near') {
+      sound.nearMiss(e.pan);
+      chain.near = chain.live ? (chain.near || 0) + 1 : 1;
+      chain.spice(SCORE.near, STOKE.near, 1.8);
+      hud.feed('Close one', SCORE.near, 'small');
+      progress.event({ type: 'near', inChain: chain.near });
+    } else if (e.type === 'crash') {
+      sound.crash(); buzz([40, 30, 70]);
+      snow.burst(rider.p, rider.v, Math.min(2, 0.7 + e.speed / 20)); rig.shake(0.85);
+      game.crashes++;
+      hud.feed(chain.pot ? 'Wipeout, chain lost' : 'Wipeout', 0, 'bad');
+      chain.lose(); chain.near = 0;
+    }
   }
   rider.events.length = 0;
+}
+function landed(e) {
+  sound.land(e.impact, e.quality);
+  if (e.air > 0.5) { snow.burst(rider.p, rider.v, 0.25 + e.impact * 1.1); rig.shake(0.12 + e.impact * 0.6); buzz(Math.round(12 + e.impact * 40)); }
+  let name = describeAir(e), points = airPoints(e);
+  if (!name && e.air >= 1.4) name = e.air > 2.2 ? 'Huge air' : 'Big air';
+  if (name) {
+    const got = chain.trick(name, points);
+    hud.feed(name, got, got >= 700 ? 'big' : '');
+    if (e.quality !== 'clean') hud.feed(e.quality === 'stomped' ? 'Stomped' : 'Sketchy landing', 0, e.quality === 'stomped' ? 'small' : 'small bad');
+    if (!game.bestTrick || got > game.bestTrick.points) game.bestTrick = { name, points: got };
+  } else if (points > 0) chain.spice(points, 0.01, 1);
+  progress.event({ ...e, type: 'air', points: name ? points : 0 });
+}
+
+// ---------- Stoke: hold Boost to burn it ----------
+function boostInput(input, dt) {
+  if (input.boost && (rider.boosting ? chain.stoke > 0 : chain.stoke > 0.08) && !rider.crashed) {
+    if (!game.boosting) { game.boosting = true; sound.boostStart(); rig.shake(0.2); buzz(20); }
+    chain.stoke = Math.max(0, chain.stoke - dt / STOKE.boostTime);
+    return true;
+  }
+  if (game.boosting) { game.boosting = false; sound.boostEnd(); }
+  return false;
+}
+
+// ---------- The score display ----------
+let hudTick = 0;
+function updateHud(dt) {
+  hud.text('gnar', hud.num(game.gnar));
+  hud.text('stars', game.mode === 'race' ? '' : course.route ? `${game.stars} / ${course.stars.length}` : `${game.stars}`);
+  hud.text('speed', String(Math.round(rider.speed() * 3.6)));
+  hud.text('clock', hud.fmtTime(game.time + (race ? race.missed * RACE.penalty * (game.mode === 'race') : 0)));
+  hud.stoke(chain.stoke);
+  if (chain.live) hud.chainTimer(chain.time / SCORE.chainTime, !rider.contact);
+  const ch = $('charge'); ch.style.opacity = rider.charge > 0 ? 1 : 0; ch.firstElementChild.style.transform = `scaleX(${rider.charge})`; hud.flag(ch, 'full', rider.charge >= 1);
+  const flying = !rider.contact && !rider.grind && rider.airTime > 0.2 && game.state === 'playing';
+  if (flying !== game.airButtons) {
+    game.airButtons = flying; document.body.classList.toggle('air', flying);
+    for (const b of controls.buttons) if (b.dataset.air) { b.dataset.snow ||= b.textContent; b.firstElementChild.textContent = flying ? b.dataset.air : b.dataset.snow; }
+  }
+  if ((hudTick -= dt) > 0) return;
+  hudTick = 0.12;
+  map.draw(rider, ghost && ghost.on ? ghost.s.p : null);
+  course.hideFar(rider.p.x, rider.p.z);
+  hud.text('gatecount', game.mode === 'race' ? `Gate ${race.next} / ${course.gates.length}` : '');
+  hud.flag($('stars').parentElement, 'none', game.mode === 'race');
+  const elev = `${hud.num(rider.p.y + terrain.base)} m`;
+  if (course.route) {
+    const left = Math.max(0, course.route.length - course.route.s[game.routeIndex]);
+    hud.text('where', left > 1000 ? `${(left / 1000).toFixed(1)} km to go` : `${Math.round(left)} m to go`);
+  } else hud.text('where', elev);
+  if (game.state !== 'playing') return;
+  const kmh = rider.speed() * 3.6;
+  if (rider.crashed <= 0) { game.topSpeed = Math.max(game.topSpeed, kmh); progress.event({ type: 'speed', kmh }); }
+  // Free ride: name each place as you ride into it.
+  if (!course.route) for (const sp of course.spawns) if ((sp.x - rider.p.x) ** 2 + (sp.z - rider.p.z) ** 2 < 130 ** 2 && !game.seen.has(sp) && !/^Top of/.test(sp.name)) {
+    game.seen.add(sp); hud.card(sp.name.replace(/ \(.*/, ''), elev); break;
+  }
 }
 
 // ---------- Main loop ----------
 const STEP = 1 / 120;
-let acc = 0, last = performance.now();
-function frame(now) {
-  requestAnimationFrame(frame);
-  // Cap at 0.25 s (e.g. after switching tabs), but otherwise always keep up with real
-  // time, so a slow phone never plays in slow motion.
-  const dt = Math.min(0.25, (now - last) / 1000);
-  last = now;
-  const t = now / 1000;
-  if (game.state === 'riding') rideStep(dt);
-  else if (game.state === 'playing' || game.state === 'finished') {
-    acc += dt;
-    const input = readInput();
-    let n = 0;
-    while (acc >= STEP && n++ < 30) {
-      rider.step(STEP, input);
-      rider.checkTrees(course);
-      acc -= STEP;
-    }
-    if (game.state === 'playing') {
-      game.time += dt;
-      if (course.route) {
-        const near = course.route.nearest(rider.p.x, rider.p.z, game.routeIndex);
-        game.routeIndex = near.index;
-        if (near.s > course.route.length - 30 && near.distance < 60) finish();
-      }
-    }
-    handleEvents(t);
-    if (rider.contact && rider.carve > 0.15 && rider.crashed <= 0) spray.emit(rider.p, rider.v, rider.carve, dt);
-    sound.update(rider.speed(), rider.carve, rider.contact);
+let acc = 0, last = performance.now(), clock = 0;
+function step(dt) {
+  acc += dt;
+  let n = 0;
+  while (acc >= STEP && n++ < 30) {
+    const input = game.state === 'finished' ? { steer: 0, brake: true } : controls.read(!rider.contact && !rider.grind && rider.airTime > 0.12);
+    if (input.boost !== undefined) input.boost = boostInput(input, STEP);
+    rider.step(STEP, input);
+    rider.checkTrees(course);
+    acc -= STEP;
   }
-  spray.update(dt);
+}
+function play(dt) {
+  feetPrev.copy(rider.p);
+  step(dt);
+  if (game.state === 'playing') {
+    game.time += dt;
+    chain.tick(dt, !rider.contact || !!rider.grind);
+    if (!chain.live) chain.near = 0;
+    if (course.route) {
+      const near = course.route.nearest(rider.p.x, rider.p.z, game.routeIndex);
+      game.routeIndex = near.index;
+      if (game.mode === 'race') raceStep();
+      if (near.s > course.route.length - 30 && near.distance < 60) finish();
+    }
+  }
+  handleEvents();
+  snow.carve(rider, dt);
+  if (rider.grind) snow.grind(rider, dt);
+  if (rider.boosting) snow.boost(rider, dt);
   // Carving on edge leaves a narrow trench, riding flat a board-wide track, and
   // a sideways skid scrapes a swath as wide as the board is long.
-  trail.add(rider.p, rider.v, rider.contact && rider.crashed <= 0 && game.state !== 'riding' && !terrain.onBump(rider.p.x, rider.p.z),
+  trail.add(rider.p, rider.v, rider.contact && rider.crashed <= 0 && !terrain.onBump(rider.p.x, rider.p.z),
     rider.skid > 0.15 ? 0.12 + 0.6 * rider.skid : 0.12 - 0.06 * Math.min(1, rider.carve));
-  lights.follow(rider.p);
-  ground.follow(rider.p.x, rider.p.z);
-  sky.material.uniforms.time.value = t;
-  course.trees.update(rider.p.x, rider.p.z);
-  course.lifts.update(t, rider.p);
-  updateLiftPrompt();
-  rider.updateModel(dt, t);
-  updateStars(t);
-  if (game.state === 'locker') lockerCamera(t); else updateCamera(dt);
-  updateHud();
+}
+function raceStep() {
+  race.record(game.time, rider);
+  course.gateGroup.userData.point(course.gates[race.next], clock);
+  for (let r; (r = race.check(feetPrev, rider.p, game.time));) {
+    sound.gate(r.ok);
+    if (r.ok) { chain.spice(SCORE.gate, STOKE.gate, 1); if (r.split !== null && (r.number % 5 === 0)) hud.feed(`${r.split <= 0 ? '−' : '+'}${Math.abs(r.split).toFixed(2)}`, 0, r.split <= 0 ? '' : 'bad'); }
+    else hud.feed(`Missed gate, +${RACE.penalty} s`, 0, 'small bad');
+  }
+}
+function countdown(dt) {
+  game.count -= dt;
+  const n = Math.ceil(game.count);
+  if (n < game.counted && n <= 3) {
+    game.counted = n;
+    if (n > 0) { hud.bigCount(n); sound.countdown(n); }
+    else { hud.bigCount('Go'); sound.countdown(0); setState('playing'); if (race.best) ghost.show(true); }
+  }
+}
+
+// Slow device? Draw slightly fewer pixels rather than drop frames; sharpen again when there's room.
+let slow = 0, fast = 0;
+function keepUp(dt) {
+  if (game.state !== 'playing' || dt > 0.2) return;
+  slow = dt > 1 / 38 ? slow + dt : Math.max(0, slow - dt * 2); fast = dt < 1 / 55 ? fast + dt : 0;
+  const best = Math.min(window.devicePixelRatio, QUALITY.pixelRatio);
+  let want = sharpness;
+  if (slow > 1.5 && sharpness > 0.75) want = Math.max(0.75, sharpness * 0.85); else if (fast > 12 && sharpness < best) want = Math.min(best, sharpness * 1.1);
+  if (want !== sharpness) { sharpness = want; slow = fast = 0; renderer.setPixelRatio(sharpness); resize(); }
+}
+
+function draw() {
+  sky.position.copy(camera.position);
   renderer.clear();
   backdrop.render(renderer, camera);
   renderer.clearDepth();
   renderer.render(scene, camera);
 }
+function frame(now) {
+  requestAnimationFrame(frame);
+  // Cap at 0.25 s (e.g. after switching tabs), but otherwise always keep up with real
+  // time, so a slow phone never plays in slow motion.
+  const real = Math.min(0.25, (now - last) / 1000);
+  last = now;
+  if (!game.byHand) tick(real);          // (tests set game.byHand and call tick themselves)
+}
+function tick(real) {
+  const s = game.state;
+  controls.readPad();
+  if (s === 'paused') return;
+  const frozen = s === 'photo' || (s === 'intro' && !!game.resumeState), dt = frozen ? 0 : real;
+  clock += dt;
+  const t = clock;
+  if (s === 'riding') rideStep(dt);
+  else if (s === 'countdown') countdown(dt);
+  else if (s === 'playing' || s === 'finished') play(dt);
+  progress.tick(real);
+  keepUp(real);
+
+  course.trees.update(rider.p.x, rider.p.z);
+  course.lifts.update(t, rider.p);
+  updateLiftPrompt();
+  if (!frozen) {
+    // On the menu the rider looks round at you.
+    rider.lookAt = rig.mode === 'chase' || rig.mode === 'chair' ? undefined : lookAtCamera();
+    rider.updateModel(dt, t);
+    updateStars(t);
+    if (ghost) ghost.update(dt, game.time, t, rider);
+    snow.update(dt, camera);
+  }
+  rig.update(real, rider, ride);
+  lights.follow(rider.p);
+  ground.follow(rider.p.x, rider.p.z);
+  sky.material.uniforms.time.value = t;
+  snowfall.update(t, camera);
+  ring.update(dt, rider);
+  streaks.update(dt, t, rig.mode === 'chase' && s === 'playing' ? rider.speed() : 0, rider.boosting, camera.aspect);
+  if (inPlay()) updateHud(real);
+  const exposed = THREE.MathUtils.clamp((rider.p.y + terrain.base - 1300) / 700, 0.15, 1);
+  sound.update({ speed: rider.speed(), carve: rider.carve, skid: rider.skid, grounded: rider.contact, air: rider.contact || rider.grind || ride ? 0 : rider.airTime, edge: rider.edge, grind: rider.grind ? rider.grind.rail.kind : null,
+    boost: rider.boosting, intensity: Math.min(1, rider.speed() / 26 * 0.65 + (chain.live ? 0.12 + chain.mult * 0.05 : 0)), wind: exposed, storm: SKY.snow, paused: frozen });
+  draw();
+}
+const _d = new THREE.Vector3(), _fq = new THREE.Quaternion();
+function lookAtCamera() {
+  const m = rider.figure.model; if (!m) return undefined;
+  m.fig.getWorldQuaternion(_fq).invert();
+  _d.subVectors(camera.position, rider.p).applyQuaternion(_fq);
+  const a = Math.atan2(_d.z, -_d.x);
+  return Math.abs(a) < 1.5 ? a : undefined;
+}
 
 // ---------- Riding lifts ----------
 let ride = null, offer = null;
 function updateLiftPrompt() {
-  const can = game.state === 'playing' && rider.crashed <= 0 && rider.contact && rider.speed() < 6;
+  const can = game.state === 'playing' && game.mode !== 'race' && rider.crashed <= 0 && rider.contact && rider.speed() < 6;
   const o = can ? course.lifts.boardable(rider.p.x, rider.p.z) : null;
   if ((o && o.lift) !== (offer && offer.lift)) {
     offer = o;
@@ -587,12 +561,16 @@ function updateLiftPrompt() {
 function skipRide() { if (ride) ride.t = Math.max(ride.t, ride.duration - 2); }
 function boardLift() {
   if (!offer || game.state !== 'playing') return;
+  chain.bank();
   ride = course.lifts.ride(offer.lift, offer.from);
-  game.state = 'riding';
-  $('lift-prompt').hidden = true;
-  $('lift-skip').hidden = false;
-  toast(offer.lift.name);
+  setState('riding');
+  sound.setMood('lift'); sound.ui('tap');
+  $('lift-prompt').hidden = true; $('lift-skip').hidden = false;
+  hud.card(offer.lift.name, `${hud.num(offer.lift.length)} m`);
+  // A quiet moment: a good time to look at what's next.
+  progress.list().forEach((g, i) => setTimeout(() => { if (ride) hud.card(g.text, g.need > 1 ? `${hud.num(g.have)} / ${hud.num(g.need)}` : 'Goal'); }, 2500 + i * 900));
   offer = null;
+  rig.go(ride.lift.type !== 'gondola' ? 'chair' : 'chase', 1);
 }
 const _ride = new THREE.Vector3();
 function rideStep(dt) {
@@ -605,98 +583,145 @@ function rideStep(dt) {
   rider.seated = chair;
   rider.v.set(0, 0, 0);
   rider.yaw = chair ? Math.atan2(d.z, -d.x) : Math.atan2(d.x, d.z);
-  rider.contact = false;
+  rider.contact = !chair; rider.airTime = 0; rider.n.set(0, 1, 0);
   if (ride.t >= ride.duration) {
     // Unload: step off just past the top station, facing downhill.
     const top = ride.lift.st[ride.lift.st.length - 1];
-    placeClear(top.x + ride.lift.dir.x * 12, top.z + ride.lift.dir.z * 12);
-    ride = null;
-    rider.seated = false;
-    course.lifts.carry(null);
-    $('lift-skip').hidden = true;
-    game.state = 'playing';
+    placeClear(top.x + d.x * 12, top.z + d.z * 12);
+    endRide();
+    setState('playing'); sound.setMood('ride');
     havePrev = false;
-    snapCamera();
+    rig.mode = 'chase'; rig.snap(rider);
+    progress.event({ type: 'lift' });
   }
 }
 
+// ---------- The finish ----------
+const MEDALS = [null, ['Gold', '#f5b921'], ['Silver', '#c3ccd6'], ['Bronze', '#c77b3f']];
 function finish() {
-  game.state = 'finished';
-  sound.finish();
-  $('f-time').textContent = fmtTime(game.time);
-  $('f-stars').textContent = `${game.stars} of ${course.stars.length}`;
-  $('f-gnar').textContent = game.gnar.toLocaleString();
-  const key = `peakrush.best.${COURSE_ID}`;
-  let best = 0;
-  try { best = +localStorage.getItem(key) || 0; } catch { /* storage off */ }
-  if (game.gnar > best) {
-    try { localStorage.setItem(key, String(game.gnar)); } catch { /* storage off */ }
-    $('f-best').textContent = best ? `New best! (was ${best.toLocaleString()})` : 'First score on this run.';
-  } else $('f-best').textContent = `Best on this run: ${best.toLocaleString()}`;
-  $('finish').hidden = false;
+  chain.bank();
+  setState('finished'); game.doneAt = performance.now();
+  sound.setMood('finish'); sound.finish();
+  rider.cheer = 6;
+  if (game.boosting) { game.boosting = false; sound.boostEnd(); }
+  rig.go('finish', 2.6);
+  if (ghost) ghost.show(false);
+  const rows = [], was = +store.get(`best.${COURSE_ID}`, 0) || 0;
+  let title = 'Made it!', note = '';
+  $('f-medal').hidden = true;
+  if (game.mode === 'race') {
+    const r = race.finish(game.time), m = MEDALS[r.medal];
+    title = m ? m[0] : 'Finished';
+    if (m) {
+      $('f-medal').hidden = false; $('f-medal').textContent = '';
+      const i = document.createElement('i'), w = document.createElement('span'), s = document.createElement('small');
+      i.style.setProperty('--c', m[1]); w.textContent = hud.fmtTime(r.time);
+      s.textContent = r.medal > 1 ? `${MEDALS[r.medal - 1][0]} is ${hud.fmtTime(race.times[['gold', 'silver'][r.medal - 2]])}` : 'Nothing left to win but your own ghost'; w.append(s);
+      $('f-medal').append(i, w); setTimeout(() => sound.medal(r.medal), 700);
+      const best = +progress.d.medals[COURSE_ID] || 9; if (r.medal < best) progress.d.medals[COURSE_ID] = r.medal;
+    } else rows.push(['Time', hud.fmtTime(r.time)], ['Bronze is', hud.fmtTime(race.times.bronze)]);
+    rows.push(['Gates', `${course.gates.length - r.missed} / ${course.gates.length}`]);
+    if (r.missed) rows.push(['Penalty', `+${r.missed * RACE.penalty} s`]);
+    note = r.was === null ? 'First race here. Your ghost will be waiting next time.' : r.record ? `Your best yet, by ${(r.was - r.time).toFixed(2)} s.` : `Your best is ${hud.fmtTime(r.was)}.`;
+    progress.event({ type: 'race', medal: r.medal });
+  } else {
+    rows.push(['Gnar points', '0', game.gnar], ['Stars', `${game.stars} / ${course.stars.length}`], ['Time', hud.fmtTime(game.time)]);
+    if (game.bestChain) rows.push(['Best chain', hud.num(game.bestChain)]);
+    if (game.bestTrick) rows.push(['Best trick', game.bestTrick.name]);
+    if (game.gnar > was) { store.set(`best.${COURSE_ID}`, String(game.gnar)); note = was ? `New best! It was ${hud.num(was)}.` : 'First score on this run.'; }
+    else note = `Your best here is ${hud.num(was)}.`;
+  }
+  rows.push(['Top speed', `${Math.round(game.topSpeed)} km/h`], ['Wipeouts', String(game.crashes)]);
+  progress.event({ type: 'finish', crashes: game.crashes });
+  progress.d.totals.runs++; progress.save();
+  $('f-title').textContent = title; $('f-best').textContent = note;
+  // A moment to see the rider cheer before the numbers come up.
+  setTimeout(() => { if (game.state !== 'finished') return; $('finish').hidden = false; hud.results(rows); }, 1500);
 }
 
 // ---------- Start up ----------
+function setMode(mode) {
+  game.mode = course.route ? mode : 'cruise';
+  store.set('mode', game.mode);
+  document.querySelectorAll('#mode-pick button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === game.mode)));
+  const note = $('race-note'); note.hidden = game.mode !== 'race';
+  if (race) note.textContent = `Gold ${hud.fmtTime(race.times.gold)}, silver ${hud.fmtTime(race.times.silver)}, bronze ${hud.fmtTime(race.times.bronze)}. ${race.best ? `Your best: ${hud.fmtTime(race.best.time)}.` : 'Miss a gate and it costs 2 seconds.'}`;
+}
+function wireMenus() {
+  const click = (id, f) => $(id).addEventListener('click', f);
+  $('course-pick').value = COURSE_ID;
+  $('course-pick').addEventListener('change', e => { location.hash = e.target.value; location.reload(); });
+  for (const [id, s] of Object.entries(SKIES)) {
+    const b = document.createElement('button'); b.textContent = s.name.replace(/ (morning|day)$/, ''); b.setAttribute('aria-pressed', String(id === SKY_ID));
+    b.onclick = () => { if (id === SKY_ID) return; store.set('sky', id); const u = new URL(location.href); if (u.searchParams.has('sky')) { u.searchParams.delete('sky'); location.replace(u); } else location.reload(); };
+    $('sky-pick').append(b);
+  }
+  document.querySelectorAll('#mode-pick button').forEach(b => { b.onclick = () => { setMode(b.dataset.mode); sound.ui('tap'); }; });
+  click('drop', begin); click('resume', resume); click('menu', openMenu); click('f-menu', () => { openMenu(); restart(); setState('intro'); rig.mode = 'title'; });
+  click('again', begin); click('restart', () => { if (inPlay()) restart(); });
+  click('locker-open', () => openLocker(true)); click('locker-done', () => openLocker(false));
+  click('help-open', () => openBox('help')); click('sound-open', () => { sound.start(); openBox('soundbox'); }); click('map-open', openMap); click('minimap', () => { if (inPlay()) openMap(); });
+  click('lift-prompt', boardLift); click('lift-skip', skipRide);
+  click('photo', () => photo(true)); click('photo-done', () => photo(false)); click('photo-save', savePhoto);
+  document.querySelectorAll('[data-close]').forEach(b => { b.onclick = () => closeBox(b.closest('.panel')); });
+  const vol = { music: +store.get('music', 0.7), sfx: +store.get('sfx', 1) };
+  sound.setVolumes(vol);
+  for (const k of ['music', 'sfx']) { const r = $(`vol-${k}`); r.value = vol[k]; r.addEventListener('input', () => { vol[k] = +r.value; store.set(k, r.value); sound.setVolumes(vol); }); }
+  document.addEventListener('visibilitychange', () => { if (document.hidden && inPlay()) openMenu(); });
+}
+
 async function init() {
-  try {
-    terrain = await loadTerrain(COURSE_ID);
-  } catch (err) {
+  try { terrain = await loadTerrain(COURSE_ID); } catch (err) {
     $('loading').textContent = 'Could not load the mountain. If you opened the file directly, run it from a web server (see README).';
     throw err;
   }
+  document.fonts?.load('italic 800 20px "Barlow Condensed"');
+  hud.menuProgress(progress, BELTS);
   installAir(terrain.base);
   sky = makeSky();
   backdrop = new Backdrop(sky, scene.fog);
   $('course-name').textContent = terrain.meta.name;
-  const pick = $('course-pick');
-  pick.value = COURSE_ID;
-  pick.addEventListener('change', () => { location.hash = pick.value; location.reload(); });
   const before = scene.children.length;
   course = buildCourse(terrain, scene);
+  course.stars.forEach((st, i) => { st.i = i; st.got = -1; });
   // Buildings, lifts, jumps and gates cast and catch shadows. Trees set up their
   // own; stars glow, so they're left alone.
-  for (const o of scene.children.slice(before)) {
-    if (o !== course.trees.mesh && o !== course.trees.casters && o !== course.starMesh) shadows(o);
-  }
+  for (const o of scene.children.slice(before)) if (o !== course.trees.mesh && o !== course.trees.casters && o !== course.starMesh && !o.userData.ownShadows) shadows(o);
   // The ground comes after the course: lift stations, buildings and jumps smooth
   // the small-scale bumps around them as they're placed.
   ground = makeGround(terrain);
   scene.add(ground.mesh);
   // The surrounding mountains load alongside; the game can start without them.
-  const surroundings = backdrop.load(terrain, renderer)
-    .then(tex => ground.setPhoto(tex))
-    .catch(err => console.warn('No backdrop:', err));
-  rider = new Rider(terrain, scene);
-  spray = new Spray(scene);
+  const surroundings = backdrop.load(terrain, renderer).then(tex => ground.setPhoto(tex)).catch(err => console.warn('No backdrop:', err));
+  setReflections(makeReflections(renderer));
+  rider = new Rider(terrain, scene, loadOutfit());
+  rider.rails = course.slides; rider.snowing = SKY.snow;
+  snow = new Snow(scene); snowfall = new Snowfall(scene); halos = new Halos(scene, LOW ? 60 : 140); ring = new LandingRing(scene, terrain); streaks = new Streaks(scene);
   trail = new Trail(scene, terrain);
-  resize();
-  const spawnPick = $('spawn-pick');
-  if (course.spawns.length && !course.route) {
-    course.spawns.forEach((sp, i) => spawnPick.add(new Option(sp.name, i)));
-    spawnPick.addEventListener('change', () => { game.spawn = +spawnPick.value; restart(); });
+  rig = new CameraRig(camera, terrain, course.buildings);
+  map = new MountainMap(terrain, course);
+  locker = new Locker(rider, progress, rig, () => sound.ui('tap'));
+  if (course.route) { race = new Race(course, COURSE_ID); ghost = new Ghost(scene, terrain); $('mode-row').hidden = false; }
+  else {
+    const pick = $('spawn-pick');
+    course.spawns.forEach((sp, i) => pick.add(new Option(sp.name, i)));
+    pick.addEventListener('change', () => { game.spawn = +pick.value; game.resumeState = null; $('resume').hidden = true; $('drop').textContent = 'Drop in'; restart(); rig.go('title', 0); });
     $('spawn-row').hidden = false;
   }
-  course.stars.forEach((st, i) => { st.i = i; });
-  rider.setOutfit(loadOutfit());
-  buildLocker();
-  buildMinimap();
+  setMode(store.get('mode', 'cruise'));
+  wireMenus();
+  resize();
   restart();
+  course.hideFar(rider.p.x, rider.p.z);
   await surroundings;
-  game.state = 'intro';
+  setState('intro');
+  sound.setMood('title');
+  rig.go('title', 0);
   $('loading').hidden = true;
   $('drop').disabled = false;
-  $('drop').addEventListener('click', begin);
-  $('locker-open').addEventListener('click', () => openLocker(true));
-  $('lift-prompt').addEventListener('click', boardLift);
-  $('lift-skip').addEventListener('click', skipRide);
-  $('menu').addEventListener('click', openMenu);
-  $('resume').addEventListener('click', resume);
-  $('f-menu').addEventListener('click', openMenu);
-  $('locker-done').addEventListener('click', () => openLocker(false));
-  $('again').addEventListener('click', () => { restart(); begin(); });
-  $('restart').addEventListener('click', () => { restart(); });
+  last = performance.now();
   requestAnimationFrame(frame);
   // Handy for tuning from the browser console.
-  window.game = { game, rider, course, terrain, camera, snapCamera, restart, renderer };
+  window.game = { game, rider, course, terrain, camera, rig, chain, progress, race, ghost, controls, snapCamera: () => { rig.mode = 'chase'; rig.snap(rider); }, restart, begin, renderer, sound, tick };
 }
 init();

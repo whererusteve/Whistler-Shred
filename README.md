@@ -4,18 +4,56 @@ A snowboarding game on real mountains, in the spirit of the 3D stages in Sonic 3
 fast, behind-the-back, collect stars and hit jumps. It covers all of **Whistler Mountain**
 (about 9 × 9.6 km): Creekside and the Village up to the Peak, Harmony, Symphony and Flute.
 
-Three ways to ride (pick on the start screen):
+Three places to ride (pick on the start screen):
 
-- **Free ride** (default): drop in at Whistler Peak, the Roundhouse, Harmony Ridge, Symphony
-  (Piccolo), Olympic, Creekside or the Village and ride anywhere. Stars and jumps are spread over
-  the real open snow. A minimap shows where you are.
 - **Peak to Creek**: the real run, traced from OpenStreetMap ski-run data (© OpenStreetMap
   contributors) shown on CalTopo: 5.6 km, 1,508 m vertical. `#peak-to-creek`
 - **Peak to Village**: a line found along the real cleared runs (see Forest below): 6.4 km. `#whistler`
+- **Free ride**: drop in anywhere on the mountain (tap a pin on the map) and ride where you like.
+  Includes a terrain park below the Emerald Express: a line of jumps, boxes and rails that grow as
+  you go down. `#freeride`
 
-**Rider & board** (start screen): pick jacket or hoodie, pants, helmet or beanie, goggle lens, a face
-mask (neck gaiter or balaclava), an avalanche airbag pack, stance, board colours and one of four boards. Each board changes the riding a little
-(numbers in `BOARDS` in `js/outfit.js`):
+On the two runs, choose a style:
+
+- **Cruise**: stars, jumps, rails and gnar points.
+- **Race the gates**: red and blue gates against the clock. Each missed gate adds 2 seconds. Medal
+  times are in `RACE` in `js/race.js`. Your best run is saved, and rides beside you as a ghost.
+
+And the weather: **Bluebird**, **Golden hour** or **Storm** (it's snowing, and you can't see far).
+
+## Tricks and gnar points
+
+Tricks don't score straight away. They go into a **pot**, and each one raises the **multiplier**
+(up to ×12). Do something else good within 4.5 seconds and the chain carries on: another trick, a
+rail, a long carve, a star, a near miss with a tree. When the timer runs out, pot × multiplier is
+banked. Wipe out first and the pot is gone.
+
+- **Spins**: hold left or right in the air. 180 = 150 points, 360 = 400, 540 = 750, 720 = 1,200.
+- **Flips**: a fresh press of Brake in the air is a backflip (a "wildcat"), Jump is a front flip (a
+  "tamedog"). Add a spin for a rodeo or a misty. Let go and the rider tidies up for landing.
+- **Grabs**: hold Tuck in the air. On its own it's an indy, with left a melon, with right a mute.
+  Let go and grab again for a different one: nine in all, including the method.
+- **Rails, boxes and logs**: ride or jump on. Turn the board sideways for a boardslide.
+- **Pop**: let go of Jump right on the lip for a "perfect pop".
+- **Landings**: stomped, clean or sketchy, depending on how straight you come down.
+
+**Stoke** is the bar at the bottom. Riding well fills it. Spend it on a boost, or keep it full and
+every trick is worth half as much again.
+
+All the numbers are in `SCORE` and `STOKE` at the top of `js/tricks.js`.
+
+## Goals and belts
+
+Three small goals are open at a time. Finish one and the next takes its place. Enough goals earn
+your next belt, White → Blue → Green → Yellow → Orange → Red → Black, and each belt unlocks prints,
+a jacket or a board design. The belts only measure the game; a video game can't teach you to be
+safe in the backcountry. The goals are a plain list in `js/goals.js`, made to be edited.
+
+## Rider & board
+
+Pick clothes, print, colours, helmet or beanie, goggle lens, face mask, airbag pack, stance,
+and one of four boards. Each board changes the riding a little (numbers in `BOARDS` in
+`js/outfit.js`):
 
 | Board | Feel |
 |---|---|
@@ -24,9 +62,11 @@ mask (neck gaiter or balaclava), an avalanche airbag pack, stance, board colours
 | Powder swallowtail | about 7% less drag (faster), a little more grip, slower edge to edge and spins |
 | Carving board | 40% more edge grip (tighter turns at speed), slow spins |
 
-Choices are saved on your device.
+Choices, goals, best scores and ghosts are saved on your device.
 
-**Lifts**: 12 real lifts with towers, cables and moving chairs or gondola cabins: Whistler
+## Lifts
+
+12 real lifts with towers, cables and moving chairs or gondola cabins: Whistler
 Village Gondola (via Olympic), Fitzsimmons, Olympic Chair, Garbanzo, Emerald 6, Creekside
 Gondola, Big Red, Kadenwood Gondola, Peak Express, Harmony 6, Symphony, and Peak 2 Peak (towards
 Blackcomb). Stop near a bottom station and press **L** (or tap the red button) to ride to the top
@@ -34,16 +74,6 @@ Blackcomb). Stop near a bottom station and press **L** (or tap the red button) t
 with the board hanging off your front foot; on gondolas you stand in a glass cabin. Lift tops are also drop-in spots in free ride. Lift lines come from
 CalTopo screenshots of OpenStreetMap data (`tools/traces/lifts.json`); station heights match
 published values within about 20 m (Roundhouse 1,845 m, Peak 2,178 m, Piccolo 2,008 m, Olympic 1,028 m).
-
-**Gnar points**: clean landings score for airtime (from 0.6 s: 1 s = 60, 2 s = 182, 3 s = 349)
-and spins (180 = 150, 360 = 400, 540 = 750, 720 = 1,200, 900 = 1,800, 1080 = 2,500). Hold tuck in
-the air for at least 0.4 s to grab the board (an Indy) for another 120. Land tricks
-within 4 seconds of each other for a combo multiplier (×1.5, ×2 … up to ×4); a wipeout loses the
-trick and the combo. Your best score per run is saved on your device. The numbers are in `GNAR`
-at the top of the scoring section in `js/main.js`.
-
-**Main menu**: the ☰ button (or Esc) pauses and opens the menu: resume, restart, change run or rider.
-
 
 ## Playing
 
@@ -56,13 +86,20 @@ python3 -m http.server 8000
 # then open http://localhost:8000/
 ```
 
-| Keys | Touch | What it does |
-|---|---|---|
-| ← → or A D | ◀ ▶ | Tip the board onto an edge and carve; in the air, spin |
-| Space | Jump | Hold to charge a bigger pop, release to jump |
-| ↑ or W | Tuck | Less drag at speed; skate-push on flats; in the air, grab the board |
-| ↓ or S | Brake | Hockey stop: swing the board across the hill and scrape off speed (← → picks the side) |
-| R | ↺ | Restart from the top |
+| Keys | Touch | Gamepad | On snow | In the air |
+|---|---|---|---|---|
+| ← → or A D | ◀ ▶ | Stick or D-pad | Carve | Spin |
+| Space | Jump | A | Hold to charge, let go to jump | Front flip |
+| ↑ or W | Tuck | X or left trigger | Tuck for speed, push on the flats | Grab |
+| ↓ or S | Brake | B | Hockey stop | Backflip |
+| Shift | Boost | Right trigger | Spend Stoke | Spend Stoke |
+| L | red button | Y | Ride a lift | |
+| M | tap the minimap | | Map | |
+| P | camera button | | Photo mode: look around, save a picture | |
+| R | ↺ | Back | Restart | |
+| Esc | ☰ | Start | Menu | |
+
+Touch buttons work as a slide: a thumb can move from Jump onto Grab without lifting.
 
 ## Where the mountain comes from
 
@@ -153,19 +190,34 @@ to 450 m, then half, quarter and eighth detail further out.
 
 ```
 index.html          page, HUD, touch buttons
+fonts/              Barlow Condensed
 css/game.css        look of the HUD and menus
 js/main.js          scene, camera, controls, game loop
 js/terrain.js       height lookups and the terrain mesh
 js/detail.js        small-scale rolls, bumps and lidar detail (for physics and drawing)
-js/gfx.js           sun, shadows, air and haze, sky, snow surface, spray and board track
+js/gfx.js           weather, sun, shadows, air and haze, sky, snow surface and board track
+js/fx.js            snow spray, sparks, falling snow, speed lines, landing ring
+js/camera.js        every camera: chase, chairlift, menus, photo mode (CAMERA numbers at the top)
 js/backdrop.js      the real mountains around the map (data/backdrop*)
-js/course.js        stars, jumps, trees, gates (LAYOUT numbers at the top)
+js/course.js        where stars, jumps, rails and gates go (LAYOUT numbers at the top), the terrain park
+js/features.js      the shapes of jumps, boxes, rails and logs
 js/buildings.js     Creekside and Kadenwood buildings from real footprints
 js/trees.js         the forest near the rider, from the satellite forest map (trees 16-33 m tall, like the real coastal forest)
-js/outfit.js        clothes, boards (shapes and handling) and the jointed rider figure
+js/outfit.js        clothes and board choices, how boards handle, and the cloth painter
+js/sculpt.js        turns soft blobs into a smooth skin (the maths)
+js/body.js          the rider's body and clothes, described as blobs
+js/figure.js        the rider's poses, grabs and springs
 js/lifts.js         lifts: towers, cables, chairs and cabins, riding
-js/rider.js         snowboard physics (PHYSICS numbers at the top) and how the rider's body moves
-js/audio.js         synthesized sounds (no audio files)
+js/rider.js         snowboard physics (PHYSICS numbers at the top)
+js/tricks.js        trick names, points, chains and Stoke (SCORE and STOKE at the top)
+js/goals.js         goals, belts and what they unlock
+js/race.js          gates, medals and ghosts
+js/controls.js      keyboard, touch and gamepad
+js/hud.js           scores, messages and results on screen
+js/locker.js        the Rider & board screen
+js/map.js           minimap and big map
+js/audio.js         sound effects, all made in code (no audio files)
+js/music.js         the soundtrack, also played by code
 tools/build_course.py   real elevation data → course files
 tools/topo_contours.py  topo-map contours → tools/traces/whistler-contours.png
 tools/build_lidar.py    lidar survey files → data/whistler-lidar.png (fine ground detail)
@@ -191,16 +243,27 @@ The numbers are in `PHYSICS` at the top of `js/rider.js`.
   up the hill is easier than turning down it.
 - In the air a spin takes a moment to wind up and a moment to stop, and the board lands pointing
   wherever you left it. Land off-line and you skid; more than about 63° sideways, or harder than
-  about a 7 m drop to flat, is a wipeout. Land backwards and you ride away switch.
+  about a 12 m drop to flat, is a wipeout. Land backwards and you ride away switch.
 - Friction and air drag slow you down; drag grows with speed squared, which sets top speed.
 
-The rider is a jointed figure (`buildRiderModel` in `js/outfit.js`, moved by `updateModel` in
-`js/rider.js`): knees and hips drop over the working edge, shoulders and head turn to look down
-the hill, arms balance, legs soak up landings.
+**The rider's body** has two parts:
+
+- **The shape** (`js/sculpt.js`, `js/body.js`): the clothes aren't drawn by hand. Each one is described
+  as soft blobs that melt into each other (a sleeve, a cuff, a hood, folds at the knee), and the game
+  works out the skin around them when it loads, a bit like shrink-wrap. One painter (`js/outfit.js`)
+  adds the cloth, seams, zips and prints, and the snow that sticks to you after a wipeout.
+- **The movement** (`js/figure.js`): there are no recorded animations. The physics says what the board
+  is doing, the figure picks a pose to match (carve, tuck, grab, slide, tumble), and every joint is
+  pulled towards it by a spring. Hands and feet then reach for exactly where they should be: gloves
+  on the board in a grab, boots in the bindings always.
 
 ## Ideas for later
 
-- More tricks for gnar points: more grabs, flips, buttering
 - Lodges (Roundhouse, Rendezvous) and the Village buildings
 - Run names on the HUD from traced run lines
-- Village buildings (only Creekside and Kadenwood are traced so far)
+- Buttering and presses on snow
+
+## Credits
+
+Barlow Condensed (`fonts/`) is by Jeremy Tribby, under the SIL Open Font License. three.js is under
+the MIT licence.
