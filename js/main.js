@@ -730,6 +730,8 @@ async function init() {
   restart();
   course.hideFar(rider.p.x, rider.p.z);
   await surroundings;
+  // Get the graphics card's programs ready now, so nothing stutters the first time it comes into view.
+  try { await Promise.race([renderer.compileAsync(scene, camera), new Promise(done => setTimeout(done, 4000))]); } catch { /* it'll happen as you ride instead */ }
   setState('intro');
   sound.setMood('title');
   rig.go('title', 0);
