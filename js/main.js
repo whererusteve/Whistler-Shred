@@ -252,6 +252,11 @@ async function savePhoto() {
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return; } catch (err) { if (err.name === 'AbortError') return; }
   }
+  // Inside another page (such as a preview) downloads can be blocked, so show the picture instead.
+  if (window.self !== window.top) {
+    const img = $('photo-img'); URL.revokeObjectURL(img.src); img.src = URL.createObjectURL(blob);
+    return openBox('photobox');
+  }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
