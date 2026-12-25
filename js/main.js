@@ -677,6 +677,8 @@ function wireMenus() {
   sound.setVolumes(vol);
   for (const k of ['music', 'sfx']) { const r = $(`vol-${k}`); r.value = vol[k]; r.addEventListener('input', () => { vol[k] = +r.value; store.set(k, r.value); sound.setVolumes(vol); }); }
   document.addEventListener('visibilitychange', () => { if (document.hidden && inPlay()) openMenu(); });
+  // Browsers stay silent until the first tap or key press, so the menu music starts there.
+  for (const ev of ['pointerup', 'keydown']) window.addEventListener(ev, () => sound.start(), { once: true });
 }
 
 async function init() {
