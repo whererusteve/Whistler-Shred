@@ -33,6 +33,7 @@ export const TALL = 2.2;
 const RANGE = LOW ? [26, 60, 130] : [40, 85, 190];
 const REFRESH = 6;                       // metres ridden before the near trees are sorted again
 const SHADOW_DETAIL = LOW ? 30 : 60;     // trees this close cast shadows with single boughs in them
+const PEEK = 1.2;                        // metres: size of the gap that opens in a tree between you and the camera
 const WIND = 1.0;                        // 0 = dead calm, 1 = light breeze, 3 = stormy
 const WIND_TO = 0.6;                     // which way the treeline wind has bent the trees, in radians
 const TREELINE = 1720;                   // metres above the sea where windblown spires take over
@@ -419,7 +420,7 @@ function treeMaterial(level, shared) {
         attribute vec4 look;   // this tree: snow load, tint, sunlight reaching it, crowding by neighbours
         attribute vec2 lie;    // slope of the ground under it
         uniform float treeTime; uniform vec2 treeFocus;
-        varying vec4 vLeaf; varying vec4 vLook; varying vec2 vPic; varying vec3 vTreeW; varying float vUp; varying float vSlide;`)
+        varying vec4 vLeaf; varying vec4 vLook; varying vec2 vPic; varying vec3 vTreeW; varying float vUp; varying float vSlide; varying vec3 vRider;`)
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
         #if TREE_LEVEL == 0
           if (leaf.w > 3.5) objectNormal = normalize(objectNormal - vec3(lie.x, 0.0, lie.y));
@@ -460,6 +461,11 @@ function treeMaterial(level, shared) {
         if (hide) transformed = vec3(0.0);               // some other version of this tree is showing
         vLeaf = leaf; vLook = look; vPic = pic;
         #if TREE_LEVEL == 0
+          // Where the rider is. We're told x and z; the height comes from the way
+          // the camera is looking, since it always looks just above the rider.
+          vec3 ahead = -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
+          float away = distance(treeFocus, cameraPosition.xz);
+          vRider = vec3(treeFocus.x, cameraPosition.y + away * (ahead.y / max(length(ahead.xz), 0.2) - 0.10), treeFocus.y);
           // The picture on the bough slides along with it, so the colours match up too.
           if (abs(leaf.y) > 0.01) {
             float row = (floor(pic.y * 2.0) + 0.5) * 0.5;
@@ -473,7 +479,7 @@ function treeMaterial(level, shared) {
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform sampler2D boughMap; uniform vec3 treeSun;
-        varying vec4 vLeaf; varying vec4 vLook; varying vec2 vPic; varying vec3 vTreeW; varying float vUp; varying float vSlide;
+        varying vec4 vLeaf; varying vec4 vLook; varying vec2 vPic; varying vec3 vTreeW; varying float vUp; varying float vSlide; varying vec3 vRider;
         float treeSnow, treeShade;`)
       .replace('#include <map_fragment>', `
         int part = vLook.y < -0.005 ? ${PART.wood} : int(vLeaf.w + 0.5);   // dead trees are wood all over
@@ -510,8 +516,15 @@ function treeMaterial(level, shared) {
           float keep = 1.0;
           if (part == ${PART.pillow}) keep = drape * (1.0 - smoothstep(0.5, 1.0, vSlide));
           else if (part == ${PART.bough}) keep = mix(max(ink.a, above ? drape : 0.0) * (1.0 + 0.6 * smoothstep(0.2, 0.6, vSlide)), 1.0, smoothstep(0.45, 1.0, vSlide));
-          // Anything right in front of the camera melts away so it never blocks the view.
-          keep *= smoothstep(0.5, 1.6, distance(vTreeW, cameraPosition));
+          // Never block the view. Anything right in front of the camera melts away...
+          keep *= smoothstep(0.9, 2.6, distance(vTreeW, cameraPosition));
+          // ...and so does anything on the line between the camera and the rider.
+          vec3 sight = vRider - cameraPosition;
+          float along = dot(vTreeW - cameraPosition, sight) / max(dot(sight, sight), 0.01);   // 0 = camera, 1 = rider
+          float aside = distance(vTreeW, cameraPosition + sight * along);
+          float gap = ${f(PEEK)} * (0.45 + 0.55 * along);
+          float between = smoothstep(-0.05, 0.05, along) * (1.0 - smoothstep(0.86, 1.0, along)) * step(dot(sight, sight), 250.0);
+          keep *= mix(1.0, smoothstep(gap * 0.7, gap * 1.7, aside), between);
           // A crisp edge exactly one pixel wide, however near or far the bough is.
           diffuseColor.a = clamp((keep - 0.42) / max(fwidth(keep), 0.02) + 0.5, 0.0, 1.0);
           if (diffuseColor.a < 0.03) discard;

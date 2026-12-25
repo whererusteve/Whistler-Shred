@@ -640,7 +640,7 @@ function finish() {
     if (game.bestChain) rows.push(['Best chain', hud.num(game.bestChain)]);
     if (game.bestTrick) rows.push(['Best trick', game.bestTrick.name]);
     if (game.gnar > was) { store.set(`best.${COURSE_ID}`, String(game.gnar)); note = was ? `New best! It was ${hud.num(was)}.` : 'First score on this run.'; }
-    else note = `Your best here is ${hud.num(was)}.`;
+    else if (was) note = `Your best here is ${hud.num(was)}.`;
   }
   rows.push(['Top speed', `${Math.round(game.topSpeed)} km/h`], ['Wipeouts', String(game.crashes)]);
   progress.event({ type: 'finish', crashes: game.crashes });

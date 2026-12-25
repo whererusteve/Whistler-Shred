@@ -106,13 +106,13 @@ export class CameraRig {
     this.dir.lerp(_a, 1 - Math.exp(-(air ? 1.6 : hs > 2 ? 3.1 : 1.6) * dt)).normalize();
     // Height follows smoothly, so bumps move the rider and not the whole world.
     this.vy = damp(this.vy, v.y, 6, dt); this.y += this.vy * dt; this.y = damp(this.y, p.y, 8, dt);
-    if (Math.abs(this.y - p.y) > 5) this.y = p.y;
+    if (ride || Math.abs(this.y - p.y) > 5) this.y = p.y;           // a cable car climbs smoothly already
     this.low = damp(this.low, air ? clamp((p.y - this.terrain.groundHeight(p.x, p.z)) / 6, 0, 1) : 0, 3, dt);
     const back = C.distance + speed * C.speedDistance + (r.boosting ? 0.9 : 0) + this.low * 1.6 + (ride ? 2 : 0);
     this.dist = damp(this.dist, back, 3, dt);
     const lean = r.contact && r.crashed <= 0 ? r.lean : 0;
-    this.roll = damp(this.roll, -lean * C.bank, 4, dt); this.swing = damp(this.swing, lean * 0.55, 3, dt);
-    const up = C.height + speed * 0.022 + this.low * 1.3;
+    this.roll = damp(this.roll, -lean * C.bank, 4, dt); this.swing = damp(this.swing, ride ? -3.4 : lean * 0.55, 3, dt);      // out to the side on a lift, clear of the cable
+    const up = C.height + speed * 0.022 + this.low * 1.3 + (ride ? 0.7 : 0);
     const sx = this.dir.z, sz = -this.dir.x;                       // to the left of the view
     c.position.set(p.x - this.dir.x * this.dist + sx * this.swing, this.y + up, p.z - this.dir.z * this.dist + sz * this.swing);
     // Don't let a roll in the slope hide the rider.
@@ -122,6 +122,8 @@ export class CameraRig {
     const slope = clamp(hs > 3 ? v.y / hs : 0, -0.7, 0.1);
     this.tilt = dt ? damp(this.tilt, slope, 2.5, dt) : slope;
     _look.set(p.x + this.dir.x * 4.5, this.y + 1.15 - this.low * 1.2 + this.tilt * 2.2, p.z + this.dir.z * 4.5);
+    if (ride) { _look.x += sx * this.swing * 0.35; _look.z += sz * this.swing * 0.35; _look.addScaledVector(this.dir, -1.5); }
+    if (ride && c.aspect < 1) { _look.x -= sx * this.swing * 0.6; _look.z -= sz * this.swing * 0.6; }
     c.up.copy(UP); c.lookAt(_look); c.rotateZ(this.roll);
     this.fov = damp(this.fov, C.lens + clamp((speed - 6) / 24, 0, 1) * C.speedLens + (r.boosting ? 4 : 0), 3, dt);
     return this.fov;

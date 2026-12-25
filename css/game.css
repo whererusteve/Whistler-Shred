@@ -79,8 +79,8 @@ body.menu .hud *, body.in-photo .hud *, body.in-locker .hud *, body.finished .hu
 .stoke .bar { width: min(300px, 40vw); height: 12px; border-radius: 6px; background: rgba(6, 16, 36, 0.5); overflow: hidden; }
 .stoke .bar i { display: block; height: 100%; background: linear-gradient(90deg, #ff5a1f, #ffc531); transform-origin: left; transform: scaleX(0); }
 .stoke.full .bar { box-shadow: 0 0 0 2px var(--gold), 0 0 18px rgba(255, 180, 40, 0.8); }
-.prompt { position: absolute; left: 50%; bottom: 31%; transform: translateX(-50%); pointer-events: auto; border: 0; border-radius: 12px; padding: 12px 20px; font: 600 20px var(--display); background: #d81f3f; box-shadow: 0 6px 18px rgba(6, 16, 36, 0.35); white-space: nowrap; }
-.prompt.quiet { background: var(--glass); bottom: 12%; }
+.prompt { position: absolute; left: 50%; bottom: 9%; transform: translateX(-50%); pointer-events: auto; border: 0; border-radius: 12px; padding: 12px 20px; font: 600 20px var(--display); background: #d81f3f; box-shadow: 0 6px 18px rgba(6, 16, 36, 0.35); white-space: nowrap; }
+.prompt.quiet { background: var(--glass); bottom: 9%; }
 
 /* ---------- Touch buttons ---------- */
 .touch { display: none; }
@@ -201,7 +201,7 @@ button.pin:hover::before { background: #111; }
   .photobar span { display: none; }
   .pin { font-size: 12px; }
 }
-@media (max-width: 600px) { #finish { top: auto; bottom: 12px; transform: translateX(-50%); padding: 16px 18px; } #finish h1 { font-size: 44px; } .results { font-size: 18px; } .results dt, .results dd { padding: 5px 0; } .prompt { bottom: 25%; } }
+@media (max-width: 600px) { #finish { top: auto; bottom: 12px; transform: translateX(-50%); padding: 16px 18px; } #finish h1 { font-size: 44px; } .results { font-size: 18px; } .results dt, .results dd { padding: 5px 0; } .prompt:not(.quiet) { left: calc(var(--l) + 2px); transform: none; bottom: calc(var(--b) + 96px); padding: 11px 12px; font-size: 16px; } }
 @media (min-width: 601px) { #finish { left: auto; right: calc(var(--r) + 10px); transform: translateY(-50%); width: min(380px, 48%); } }
 /* Phones held sideways: not much height */
 @media (max-height: 480px) {

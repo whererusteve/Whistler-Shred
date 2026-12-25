@@ -163,6 +163,9 @@ Most of this lives in `js/gfx.js`:
   the rider and carries the small-scale rolls and bumps. The graphics card works out its shape
   from the same sums the physics uses, so you ride exactly what you see. Further out, the
   bigger rolls are part of the normal 12 m terrain.
+- **Weather** (`SKIES`): bluebird, golden hour or storm, each with its own sun, sky, haze and snowfall.
+- **Lifts and buildings** (`js/lifts.js`, `js/buildings.js`): chairs with safety bars and footrests,
+  glass gondola cabins with ski racks, numbered towers, and stations and lodges with lit windows.
 - **Snow**: fine grain and wind drifts up close, a soft sheen and sparkles towards the sun, blue
   shadows, bare rock on steep faces. Your board leaves a track.
 - **The real mountains around you** (`js/backdrop.js`): Blackcomb, Wedge, Black Tusk, the
@@ -176,13 +179,15 @@ Most of this lives in `js/gfx.js`:
   mountains fade to. The earth's curve is included too: a peak 100 km away sits about 700 m
   lower than it would on a flat earth.
 - **Sky**: blue overhead, pale at the horizon, the sun with its glow, and high thin cloud.
-- **Trees**: tiered conifers with snow on the boughs, each a slightly different green.
+- **Trees** (`js/trees.js`): firs and hemlocks with single boughs, needles and snow pillows up close,
+  and simpler versions further off that melt into each other as you ride. Higher up they carry more
+  snow, and near the treeline they turn into small windblown spires.
 
 Phones get a lighter version automatically. Add `?gfx=low` or `?gfx=high` to the address to choose.
 
 ## Performance
 
-Only the trees within about 390 m of you are 3D (rebuilt as you move); further away the forest is
+Only the trees within about 450 m of you are 3D (rebuilt as you move); further away the forest is
 painted on the ground. Only stars within 450 m are drawn. Terrain is drawn at full detail up
 to 450 m, then half, quarter and eighth detail further out.
 
