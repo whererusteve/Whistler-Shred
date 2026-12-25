@@ -22,6 +22,7 @@ import { Chain, SCORE, STOKE, describeAir, airPoints, describeGrind, grindPoints
 import { Progress, BELTS } from './goals.js';
 import { Race, Ghost, RACE } from './race.js';
 import { Locker } from './locker.js';
+import { wireTracks } from './tracks.js';
 import { MountainMap } from './map.js';
 import * as hud from './hud.js';
 
@@ -101,6 +102,7 @@ const controls = new Controls((code, e) => {
   else if (code === 'KeyL' || code === 'KeyE') boardLift();
   else if (code === 'KeyP' && (inPlay() || s === 'photo' || s === 'finished')) photo(s !== 'photo');
   else if (code === 'KeyM' && inPlay()) openMap();
+  else if (code === 'KeyN' && inPlay() && sound.player.on) sound.player.next();
   else if (code === 'Space' && s === 'riding') skipRide();
   else if (code === 'Enter' && e?.target?.tagName !== 'BUTTON' && e?.target?.tagName !== 'SELECT') { if (s === 'intro') (game.resumeState ? resume : begin)(); else if (s === 'finished' && performance.now() - game.doneAt > 900) begin(); }
 }, inPlay);
@@ -681,8 +683,9 @@ function wireMenus() {
   const vol = { music: +store.get('music', 0.7), sfx: +store.get('sfx', 1) };
   sound.setVolumes(vol);
   for (const k of ['music', 'sfx']) { const r = $(`vol-${k}`); r.value = vol[k]; r.addEventListener('input', () => { vol[k] = +r.value; store.set(k, r.value); sound.setVolumes(vol); }); }
+  wireTracks(sound.player, store, inPlay);
   document.addEventListener('visibilitychange', () => { if (document.hidden && inPlay()) openMenu(); });
-  // Browsers stay silent until the first tap or key press, so the menu music starts there.
+  // Browsers stay silent until the first tap or key press, so sound starts there.
   for (const ev of ['pointerup', 'keydown']) window.addEventListener(ev, () => sound.start(), { once: true });
 }
 

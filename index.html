@@ -85,7 +85,7 @@
       <button id="locker-open">Rider &amp; board</button>
       <button id="map-open">Map</button>
       <button id="help-open">How to ride</button>
-      <button id="sound-open">Sound</button>
+      <button id="sound-open">Music &amp; sound</button>
     </nav>
   </main>
 
@@ -106,15 +106,28 @@
       <li><b>Rails, boxes and logs:</b> ride or jump on, steer to turn sideways, jump off the end.</li>
       <li><b>Lifts:</b> stop near the bottom station and press <kbd>L</kbd> or tap the red button.</li>
     </ul>
-    <p class="note keyboard"><kbd>R</kbd> back to the start, <kbd>P</kbd> photo, <kbd>M</kbd> map, <kbd>Esc</kbd> menu. A game controller works too.</p>
+    <p class="note keyboard"><kbd>R</kbd> back to the start, <kbd>P</kbd> photo, <kbd>M</kbd> map, <kbd>N</kbd> next track, <kbd>Esc</kbd> menu. A game controller works too.</p>
     <details class="credits"><summary>Where the mountain comes from</summary>
       <p>Elevation: Mapzen Terrarium tiles (AWS Open Data). Forest and colour: contains modified Copernicus Sentinel-2 data (2023, 2024). Runs and buildings: © OpenStreetMap contributors. Lidar (Creekside): contains information licensed under the Open Government Licence – British Columbia. The terrain park’s features are made up for the game. Avalanche terrain is real: this game won’t teach you to ride it.</p></details>
     <button class="go" data-close>Done</button>
   </section>
 
   <section id="soundbox" class="panel small" hidden>
-    <h2>Sound</h2>
-    <label class="slider">Music <input id="vol-music" type="range" min="0" max="1" step="0.05"></label>
+    <h2>Music &amp; sound</h2>
+    <div class="choice"><span>Music</span><div class="seg" id="music-source"><button data-on="0">Off</button><button data-on="1">My tracks</button></div></div>
+    <p class="note" id="music-off">Start your own music app, then ride. You’ll hear the snow and wind on top.</p>
+    <div id="music-own" hidden>
+      <label id="track-pick" class="ghost small">Choose tracks<input id="track-files" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg"></label>
+      <p class="note">Pick audio files from this device. They stay here: nothing is uploaded.</p>
+      <div id="track-deck" hidden>
+        <p id="track-now"></p>
+        <div class="seg"><button id="track-back">Back</button><button id="track-play">Pause</button><button id="track-next">Next</button><button id="track-shuffle" aria-pressed="false">Shuffle</button></div>
+      </div>
+      <ul id="track-list" hidden></ul>
+      <p class="note" id="track-note" role="status"></p>
+      <label class="check"><input type="checkbox" id="track-reacts"> Music reacts to jumps and crashes</label>
+    </div>
+    <label class="slider" id="music-level">Volume <input id="vol-music" type="range" min="0" max="1" step="0.05"></label>
     <label class="slider">Effects <input id="vol-sfx" type="range" min="0" max="1" step="0.05"></label>
     <button class="go" data-close>Done</button>
   </section>

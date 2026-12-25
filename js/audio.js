@@ -1,21 +1,24 @@
-// All the sound in the game. Nothing is a recording: everything is made live in the browser
-// with the Web Audio API. This file is the mixing desk, the snow and wind you ride through,
-// and the one-off sounds (jumps, landings, stars...). The soundtrack lives in music.js.
+// The sound desk. The effects are made live in the browser with the Web Audio API: the snow and
+// wind you ride through, and the one-off sounds (jumps, landings, stars...). The music is your
+// own tracks, played by music.js.
 //
-// The signal flow, like a small studio desk:
+//   snow, wind, grinds (loops) --\
+//   hits (landings, crashes)  ----> effects fader --> glue --\
+//   chimes (stars, tricks)  -----/                            >-- limiter --> ceiling --> speakers
+//   your tracks -------------------> music fader ------------/
 //
-//   music ------------------------> music fader --\
-//   snow, wind, grinds (loops) --\                 >-- glue --> limiter --> ceiling --> speakers
-//   hits (landings, crashes)  ----> effects fader /
-//   stings (stars, tricks)  -----/
+// Tracks skip the glue compressor: they're already mastered, so they're left alone.
 //
-import { Music, Kit, Knob, gain, filter, panner, busGain, busFilter, steady, shaper, noise, eq, dice, finishHit, attempt, clamp, smooth, midiToHz, TICK_MS } from './music.js';
+import { Player } from './music.js';
+import { Kit, Chimes, Knob, gain, filter, panner, busGain, busFilter, steady, shaper, noise, eq, dice, finishHit, attempt, clamp, smooth, midiToHz } from './instruments.js';
+
+const TICK_MS = 100;
 
 // ---------- Tweak me ----------
 
 // The balance between the groups. Volume sliders in the menu work on top of this.
 const MIX = {
-  music: 0.93,
+  music: 0.5,     // finished songs are mastered loud, so they come in 6 dB down
   snow: 1.0,      // board on snow: glide, carve, skid, chatter
   wind: 1.0,
   hits: 1.0,      // jumps, landings, crashes, whooshes
@@ -43,10 +46,6 @@ const WIND = {
   airSwell: 1.5,                          // how much it grows when you leave the ground
   storm: 0.5,
 };
-
-// iPhones mute web sound when the ring/silent switch is on silent, and mix it politely with
-// your own music app. Set this to true to always play (it will pause other music apps).
-const IGNORE_SILENT_SWITCH = false;
 
 // ---------- Snow and wind textures ----------
 // Plain white noise sounds like a broken TV. Snow is made of crystals, so each texture is
@@ -258,6 +257,7 @@ export class Sound {
     this.side = 1; this.airTime = 0; this.landedAt = 0; this.lastUpdate = 0; this.speed = 0;
     this.grind = null; this.jet = null;
     this.kit = new Kit();
+    this.player = new Player();
     addSnowSounds(this.kit);
     if (!options.context && typeof window !== 'undefined') this.kit.bakeInBackground();
   }
@@ -268,7 +268,6 @@ export class Sound {
     if (!ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
-      if (IGNORE_SILENT_SWITCH && navigator.audioSession) navigator.audioSession.type = 'playback';
       ctx = new AC();
     }
     this.kit.ctx = ctx;
@@ -276,18 +275,18 @@ export class Sound {
     attempt('snow and wind', () => this.buildRide(ctx));
     // If that failed, use knobs that aren't connected to anything, so the rest still works.
     if (!this.ride) this.ride = new Proxy({}, { get: () => ({ set() {} }) });
-    this.music = new Music(ctx, this.kit, this.master, this.options.seed);
-    attempt('effects reverb', () => { this.sfxVerb.connect(this.music.reverbIn); this.sfxEcho.connect(this.music.echoIn); });
+    this.chimes = new Chimes(ctx, this.kit, this.master);
+    this.sfxVerb.connect(this.chimes.reverbIn); this.sfxEcho.connect(this.chimes.echoIn);
+    attempt('music player', () => this.player.plugIn(ctx, this.musicIn));
     this.ctx = ctx;                                  // from here on, every method is live
     this.setVolumes(this.volumes);
-    this.music.setMood(this.mood);
-    this.music.setPaused(this.paused);
-    this.music.start();
+    this.player.follow(this.mood, this.paused, 0);
+    this.player.resume();
     if (!this.options.context) this.runLive();
     this.tick();
   }
 
-  // Keep the band fed, and be polite about phone calls, locked screens and hidden tabs.
+  // Be polite about phone calls, locked screens and hidden tabs.
   runLive() {
     this.wake();
     setInterval(() => this.tick(), TICK_MS);
@@ -296,10 +295,11 @@ export class Sound {
       const g = this.master.gain, now = this.ctx.currentTime;
       if (document.hidden) {
         g.setTargetAtTime(0, now, 0.04);
+        this.player.hold();
         this.sleeping = setTimeout(() => this.ctx.suspend(), 250);
       } else {
         clearTimeout(this.sleeping);
-        this.wake();
+        this.wake(); this.player.resume();
         g.setTargetAtTime(MIX.output, now, 0.15);
       }
     });
@@ -311,7 +311,6 @@ export class Sound {
 
   tick() {
     if (!this.ctx) return;
-    this.music.tick();
     // If the game stops sending updates (loading, a menu), let the ride sounds fade away.
     if (this.ctx.currentTime - this.lastUpdate > 0.4) this.hush();
   }
@@ -327,9 +326,10 @@ export class Sound {
     const limiter = compressor(ctx, { threshold: -5, knee: 0, ratio: 20, attack: 0.002, release: 0.09, undo: 0 }, intoCeiling);
     const glue = compressor(ctx, { threshold: -18, knee: 12, ratio: 2, attack: 0.025, release: 0.22, undo: 3.5 }, limiter);
     this.master = busGain(ctx, MIX.output, glue);
+    this.musicIn = busGain(ctx, 1, limiter);
 
     this.sfxVolume = busGain(ctx, 1, this.master);
-    this.sfxVerb = busGain(ctx, 1); this.sfxEcho = busGain(ctx, 1);   // joined to the music's reverb and echo
+    this.sfxVerb = busGain(ctx, 1); this.sfxEcho = busGain(ctx, 1);   // joined to the reverb and echo
     this.hits = busGain(ctx, MIX.hits, this.sfxVolume); this.hits.connect(busGain(ctx, 0.07, this.sfxVerb));
     this.stings = busGain(ctx, MIX.stings, this.sfxVolume);
     this.stings.connect(busGain(ctx, 0.28, this.sfxVerb)); this.stings.connect(busGain(ctx, 0.22, this.sfxEcho));
@@ -390,19 +390,19 @@ export class Sound {
     if (!this.ctx) return;
     // Ears hear loudness on a curve, so a slider feels even if its value is curved too.
     const curve = (v, home) => (v < home ? Math.pow(v / home, 1.7) : v / home);
-    this.music.setVolume(MIX.music * curve(this.volumes.music, HOME_VOLUME.music));
+    this.player.setVolume(MIX.music * curve(this.volumes.music, HOME_VOLUME.music));
     for (const k of this.volumeKnobs) k.set(curve(this.volumes.sfx, HOME_VOLUME.sfx));
   }
 
   setMood(mood) {
     this.mood = mood;
-    if (this.ctx) this.music.setMood(mood);
+    this.player.follow(mood, this.paused, 0);
   }
 
   setPaused(paused) {
     this.paused = !!paused;
+    this.player.follow(this.mood, this.paused, 0);
     if (!this.ctx) return;
-    this.music.setPaused(this.paused);
     if (this.paused) { this.hush(); this.grindEnd(); this.boostEnd(); }
   }
 
@@ -427,7 +427,7 @@ export class Sound {
     const loud = riding && !paused ? this.playSnow(speed, carve, skid, s.edge || 0, grounded && !s.grind) : 0;
     if (!loud) this.ride.contact.set(0);
     this.playWind(paused ? 0 : riding ? speed : Math.min(speed, 6), riding ? air : 0, exposed, paused ? 0 : storm, riding, paused);
-    this.music.follow(clamp(s.intensity || 0, 0, 1), paused ? 0 : air, s.boost && !paused, loud);
+    this.player.follow(this.mood, paused, air);
   }
 
   // Returns how loud the snow is (0..1), so the music can make a little room for it.
@@ -474,7 +474,7 @@ export class Sound {
 
   // A baked sound with its own level, position and pitch.
   hit(name, level, { at = 0, pan = 0, rate = 1, to = this.hits } = {}) {
-    this.music.sample(name, this.ctx.currentTime + at, level, to, pan, rate);
+    this.chimes.sample(name, this.ctx.currentTime + at, level, to, pan, rate);
   }
 
   // A puff of filtered noise whose colour slides from one pitch to another.
@@ -486,7 +486,7 @@ export class Sound {
     env.gain.setValueAtTime(0, t); env.gain.linearRampToValueAtTime(level, t + rise); env.gain.setTargetAtTime(0, t + rise, fall);
     if (p.pan && panTo !== pan) { p.pan.setValueAtTime(pan, t); p.pan.linearRampToValueAtTime(panTo, t + rise + fall * 1.5); }
     src.connect(f); f.connect(env); env.connect(p);
-    this.music.launch([src], [f, env, p], t, end);
+    this.chimes.launch([src], [f, env, p], t, end);
   }
 
   // A soft round tone that can slide in pitch.
@@ -496,25 +496,17 @@ export class Sound {
     if (to !== from) o.frequency.setTargetAtTime(to, t, slide);
     env.gain.setValueAtTime(0, t); env.gain.linearRampToValueAtTime(level, t + rise); env.gain.setTargetAtTime(0, t + rise, fall);
     o.connect(f); env.connect(out);
-    this.music.launch([o], [f, env], t, t + rise + fall * 8);
+    this.chimes.launch([o], [f, env], t, t + rise + fall * 8);
   }
 
   // One musical note on a baked instrument, `at` seconds from now.
   ring(name, midi, level, at = 0, pan = 0) {
-    this.music.note(name, midi, this.ctx.currentTime + at, level, this.stings, pan);
+    this.chimes.note(name, midi, this.ctx.currentTime + at, level, this.stings, pan);
   }
 
-  // Several notes in a row, on the beat. If the next 16th is close we wait for it (you can't
-  // hear a delay that short); otherwise the first note plays now and the rest join the grid.
-  run(notes, every = 1) { // notes: [[instrument, midi, level, pan], ...]; an inner null is a gap
-    const now = this.ctx.currentTime, s = this.music.stepTime();
-    let grid = this.music.nextGrid(now);
-    let start = grid - now < 0.06 ? grid - now : 0;
-    if (start === 0 && every >= 1 && grid - now < s * 0.6) grid += s * (every - 1);
-    notes.forEach((n, i) => {
-      const at = i === 0 ? start : grid - now + (i - (start ? 0 : 1)) * s * every;
-      if (n) for (const one of Array.isArray(n[0]) ? n : [n]) this.ring(one[0], one[1], one[2], at, one[3] || 0);
-    });
+  // Several notes in a row. notes: [[instrument, midi, level, pan], ...], or a list of those to play together.
+  run(notes, gap = 0.09) {
+    notes.forEach((n, i) => { for (const one of Array.isArray(n[0]) ? n : [n]) this.ring(one[0], one[1], one[2], i * gap, one[3] || 0); });
   }
 
   // ----- Riding -----
@@ -530,7 +522,6 @@ export class Sound {
 
   land(impact = 0.5, quality = 'clean') {
     impact = clamp(impact, 0, 1);
-    const now = this.ctx.currentTime, air = this.landedAt && now - this.landedAt > 0.3 ? 0 : this.airTime;
     const pan = (Math.random() - 0.5) * 0.2, heavy = 0.24 + 0.76 * impact;
     this.airTime = 0;
     this.ride.contact.set(1, 0.03);
@@ -550,7 +541,7 @@ export class Sound {
       this.hit('poof', 0.46 * heavy);
       this.hit('crunch', 0.15 * heavy);
     }
-    this.music.drop(quality === 'sketchy' ? 0 : smooth(air, 0.45, 2.2) * (quality === 'stomped' ? 1 : 0.7));
+    this.player.land();
   }
 
   crash() {
@@ -568,8 +559,8 @@ export class Sound {
     }
     this.whoosh({ level: 0.26, from: 900, to: 320, q: 0.5, rise: 0.06, fall: 0.32, pan: -0.2, panTo: 0.25 });
     // A little falling "bwoop": the slapstick part.
-    this.tone({ from: midiToHz(this.music.chordTone(0)), to: midiToHz(this.music.chordTone(-6)), level: 0.13, rise: 0.02, fall: 0.16, slide: 0.16, type: 'triangle', cut: 900 });
-    this.music.wipeout();
+    this.tone({ from: midiToHz(this.chimes.chordTone(0)), to: midiToHz(this.chimes.chordTone(-6)), level: 0.13, rise: 0.02, fall: 0.16, slide: 0.16, type: 'triangle', cut: 900 });
+    this.player.wipeout();
   }
 
   grab() { // glove on board, a rustle of jacket
@@ -607,8 +598,7 @@ export class Sound {
     if (this.jet || this.paused) return;
     const ctx = this.ctx, now = ctx.currentTime;
     this.whoosh({ level: 0.42, from: 260, to: 2600, q: 0.9, rise: 0.22, fall: 0.22, pan: -0.35, panTo: 0.35 });
-    this.tone({ from: midiToHz(this.music.chordTone(-8)), to: midiToHz(this.music.chordTone(-4)), level: 0.26, rise: 0.08, fall: 0.22, slide: 0.12, type: 'triangle', cut: 700, out: this.hits });
-    [0, 2, 4, 6].forEach((n, i) => this.ring('bell', this.music.chordTone(n + 2), 0.11, 0.05 + i * 0.045, -0.4 + 0.25 * i));
+    this.tone({ from: midiToHz(this.chimes.chordTone(-8)), to: midiToHz(this.chimes.chordTone(-4)), level: 0.26, rise: 0.08, fall: 0.22, slide: 0.12, type: 'triangle', cut: 700, out: this.hits });
     // A steady rush of air underneath for as long as the boost lasts.
     const src = ctx.createBufferSource(); src.buffer = this.kit.get('wind'); src.loop = true; src.playbackRate.value = 1.3;
     const f = filter(ctx, 'bandpass', 700, 0.7), env = gain(ctx, 0, this.hits);
@@ -635,62 +625,35 @@ export class Sound {
     this.whoosh({ level: 0.34, from: 3600, to: 1900, q: 0.8, rise: 0.05, fall: 0.05, pan: pan * 0.5, panTo: pan });
   }
 
-  // ----- Rewards. All of these take their notes from the chord the band is playing. -----
+  // ----- Rewards: short chimes, kept brief so they sit on top of any song -----
 
   star(streak = 0) {
     this.side = -this.side;
     const n = clamp(Math.floor(streak), 0, 60);
     const step = (n <= 12 ? n : 10 + (n - 12) % 3) - 2;       // at the top, dance between the last few notes
-    const pan = this.side * 0.35, m = this.music, soft = 1 - 0.032 * Math.min(12, n);  // high notes cut through more
+    const pan = this.side * 0.35, m = this.chimes, soft = 1 - 0.032 * Math.min(12, n);  // high notes cut through more
     this.ring('bell', m.rung(step), 0.27 * soft, 0, pan);
     this.ring('bell', m.rung(step + 2), 0.19 * soft, 0.055, -pan * 0.6);
     this.ring('pluck', m.rung(step), 0.15 * soft, 0, pan * 0.5);
     if (n >= 5) this.ring('bell', m.rung(step - 3), 0.10, 0.11, -pan);       // a warm echo below fills it out
   }
 
-  trick(points = 100, mult = 1) {
-    const m = this.music, size = clamp(Math.log2(Math.max(50, points) / 50) / 6, 0, 1); // 50 -> 0, 3200 -> 1
-    const count = 3 + Math.round(3 * size), notes = [];
-    for (let i = 0; i < count; i++) {
-      const note = m.chordTone(4 + i), last = i === count - 1, pan = (i % 2 ? 1 : -1) * 0.3;
-      const chord = [['pluck', note, 0.28 + 0.02 * size, pan], ['bell', note + (mult >= 2 ? 12 : 0), 0.09 + 0.02 * size, -pan]];
-      if (last) for (let k = 1; k <= Math.min(3, Math.floor(mult)); k++) chord.push(['keys', m.chordTone(4 + i - 2 * k), 0.17 + 0.05 * size, (k - 2) * 0.3]);
-      notes.push(chord);
-    }
-    this.run(notes, size > 0.6 ? 0.5 : 1);
-    if (size > 0.45) this.swell(0.10 + 0.10 * size, 0.3 + 0.3 * size);
+  trick(points = 100, mult = 1) { // two or three quick notes: bigger tricks land higher
+    const m = this.chimes, size = clamp(Math.log2(Math.max(50, points) / 50) / 6, 0, 1); // 50 -> 0, 3200 -> 1
+    const top = 2 + Math.round(3 * size), notes = size > 0.45 ? [top - 2, top, top + 2] : [top - 1, top + 1];
+    this.run(notes.map((k, i) => [['pluck', m.rung(k), 0.28, i % 2 ? 0.25 : -0.25], ['bell', m.rung(k) + (mult >= 2 ? 12 : 0), 0.09 + 0.03 * size, i % 2 ? -0.25 : 0.25]]), 0.07);
   }
 
-  // A warm chord that blooms and fades behind the bigger rewards.
-  swell(level, seconds, at = 0) {
-    const t = this.ctx.currentTime + at;
-    for (let i = 0; i < 4; i++) {
-      const midi = this.music.chordTone(i + 2), z = this.kit.nearest('pad', midi), ctx = this.ctx;
-      const src = ctx.createBufferSource(); src.buffer = this.kit.get(z.key); src.loop = true;
-      src.playbackRate.value = Math.pow(2, (midi - z.midi) / 12);
-      const f = filter(ctx, 'lowpass', 700, 0.4), env = gain(ctx, 0, this.stings);
-      f.frequency.setTargetAtTime(3400, t, seconds * 0.35); f.frequency.setTargetAtTime(900, t + seconds, 0.3);
-      env.gain.setTargetAtTime(level, t, 0.05); env.gain.setTargetAtTime(0, t + seconds, 0.32);
-      src.connect(f); f.connect(env);
-      this.music.launch([src], [f, env], t, t + seconds + 2);
-    }
-  }
 
   stokeFull() {
-    const m = this.music, s = m.stepTime() / 2;
-    for (let i = 0; i < 8; i++) {
-      this.ring(i % 2 ? 'bell' : 'pluck', m.chordTone(3 + i), 0.13 + 0.018 * i, i * s, (i % 2 ? 1 : -1) * (0.15 + 0.05 * i));
-    }
-    this.whoosh({ level: 0.2, from: 400, to: 3800, q: 0.8, rise: 8 * s, fall: 0.07, pan: -0.3, panTo: 0.3 });
-    this.hit('boom', 0.21, { at: 8 * s, rate: Math.pow(2, (m.bassRoot() - 33) / 12) });
-    this.hit('crash', 0.13, { at: 8 * s });
-    for (let i = 0; i < 3; i++) this.ring('bell', m.chordTone(9 + i), 0.15, 8 * s + i * 0.012, (i - 1) * 0.5);
-    this.swell(0.22, 0.7, 7 * s);
-    m.dip(0.22, 0.7);
+    this.whoosh({ level: 0.2, from: 400, to: 3800, q: 0.8, rise: 0.3, fall: 0.09, pan: -0.3, panTo: 0.3 });
+    this.hit('boom', 0.21, { at: 0.3 });
+    this.ring('bell', this.chimes.rung(5), 0.2, 0.3); this.ring('bell', this.chimes.rung(7), 0.14, 0.3, 0.3);
+    this.player.dip(0.3, 0.7);
   }
 
   gate(ok = true) {
-    const m = this.music;
+    const m = this.chimes;
     if (ok) {
       this.ring('pluck', m.rung(3), 0.34, 0, -0.15); this.ring('pluck', m.rung(5), 0.34, 0.075, 0.15);
       this.ring('bell', m.rung(8), 0.10, 0.075, 0.15);
@@ -702,59 +665,39 @@ export class Sound {
   }
 
   countdown(n = 3) {
-    const m = this.music;
-    if (n > 0) {
-      const note = m.chordTone(3);
-      this.ring('keys', note, 0.22); this.ring('pluck', note, 0.30); this.hit('rim', 0.08);
-      return;
-    }
-    // GO: the beat starts exactly here.
-    this.setMood('ride'); m.downbeat();
-    [2, 4, 5, 7].forEach((k, i) => { this.ring('keys', m.chordTone(k), 0.27, 0, (i - 1.5) * 0.3); this.ring('pluck', m.chordTone(k + 1), 0.2, i * 0.01, (1.5 - i) * 0.3); });
-    this.ring('bell', m.chordTone(8), 0.18);
-    this.hit('boom', 0.25, { rate: Math.pow(2, (m.bassRoot() - 33) / 12) });
-    this.hit('crash', 0.13);
+    const m = this.chimes, go = n <= 0, note = m.rung(go ? 5 : 0);
+    if (go) this.setMood('ride');
+    this.ring('keys', note, go ? 0.32 : 0.22); this.ring('pluck', note, 0.30);
+    this.hit(go ? 'boom' : 'rim', go ? 0.25 : 0.08);
   }
 
-  goal() { // the soundtrack's own three-note climb, answered from above
-    const m = this.music;
-    this.run([4, 5, 7, 9].map((k, i) => [['pluck', m.chordTone(k), 0.34, (i - 1.5) * 0.2], ['bell', m.chordTone(k) + 12, 0.10, (1.5 - i) * 0.2]]), 1);
-    this.swell(0.16, 0.75);
-    m.dip(0.15, 0.7);
+  goal() {
+    this.run([2, 5].map(k => [['pluck', this.chimes.rung(k), 0.34], ['bell', this.chimes.rung(k) + 12, 0.10]]), 0.11);
+    this.player.dip(0.2, 0.6);
   }
 
-  medal(rank = 3) {
-    const m = this.music, shine = 4 - clamp(rank, 1, 3), s = m.stepTime();   // gold 3, silver 2, bronze 1
-    const climb = [[4, 5, 6], [4, 5, 7, 8], [4, 5, 7, 8, 10]][shine - 1];
-    this.run(climb.map((k, i) => [['keys', m.chordTone(k), 0.32, (i % 2 ? 0.2 : -0.2)], ['bell', m.chordTone(k) + 12, 0.08 + 0.02 * shine, (i % 2 ? -0.3 : 0.3)]]), 1);
-    const end = climb.length * s;
-    this.swell(0.13 + 0.05 * shine, 0.6 + 0.45 * shine, end * 0.6);
-    this.hit('boom', 0.10 + 0.045 * shine, { at: end, rate: Math.pow(2, (m.bassRoot() - 33) / 12) });
-    if (shine >= 2) this.hit('crash', 0.05 * shine, { at: end });
-    if (shine === 3) for (let i = 0; i < 6; i++) this.ring('bell', m.chordTone(9 + (i * 5) % 7), 0.07, end + 0.1 + i * s * 0.5, (i % 2 ? 1 : -1) * 0.6);
-    m.dip(0.12 + 0.07 * shine, 0.7 + 0.3 * shine);
+  medal(rank = 3) { // one ring for bronze, two for silver, three for gold
+    const m = this.chimes, shine = 4 - clamp(rank, 1, 3);
+    this.run([2, 5, 7].slice(0, shine).map(k => [['keys', m.rung(k), 0.32], ['bell', m.rung(k) + 12, 0.12]]), 0.16);
+    this.hit('boom', 0.10 + 0.045 * shine);
+    this.player.dip(0.15 + 0.07 * shine, 0.7 + 0.2 * shine);
   }
 
   levelUp() {
-    const m = this.music;
-    this.run([0, 1, 2, 3, 5, 7].map((k, i) => [['pluck', m.rung(k), 0.26 + 0.015 * i, (i - 2.5) * 0.15], ['bell', m.rung(k) + 12, 0.05 + 0.012 * i, (2.5 - i) * 0.15]]), 0.5);
-    this.swell(0.22, 1.1, 0.2);
-    this.whoosh({ level: 0.10, from: 700, to: 3200, q: 0.8, rise: 0.4, fall: 0.12 });
-    m.dip(0.18, 0.9);
+    this.run([0, 3, 5].map(k => [['pluck', this.chimes.rung(k), 0.3], ['bell', this.chimes.rung(k) + 12, 0.09]]), 0.1);
+    this.whoosh({ level: 0.10, from: 700, to: 3200, q: 0.8, rise: 0.3, fall: 0.12 });
+    this.player.dip(0.2, 0.8);
   }
 
-  finish() { // the band comes home: it moves to the ending now, and we play a flourish on top
-    const m = this.music;
+  finish() {
     this.boostEnd(); this.grindEnd();
-    this.setMood('finish'); m.downbeat();
-    [0, 2, 3, 5, 6, 8, 10].forEach((k, i) => this.ring(i % 2 ? 'bell' : 'keys', m.chordTone(k + 2), 0.28 - 0.02 * i, i * m.stepTime(), (i % 2 ? 1 : -1) * 0.35));
-    this.swell(0.22, 1.6);
-    this.hit('boom', 0.25, { rate: Math.pow(2, (m.bassRoot() - 33) / 12) });
-    this.hit('crash', 0.15);
+    this.setMood('finish');
+    this.hit('boom', 0.25);
+    this.ring('keys', this.chimes.rung(2), 0.25); this.ring('bell', this.chimes.rung(5), 0.2, 0.12);
   }
 
   ui(kind = 'tap') {
-    const m = this.music;
+    const m = this.chimes;
     if (kind === 'open' || kind === 'close') {
       const up = kind === 'open';
       this.ring('keys', m.rung(up ? 1 : 3), 0.13, 0, -0.1); this.ring('keys', m.rung(up ? 3 : 1), 0.13, 0.07, 0.1);

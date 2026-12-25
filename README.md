@@ -95,11 +95,16 @@ python3 -m http.server 8000
 | Shift | Boost | Right trigger | Spend Stoke | Spend Stoke |
 | L | red button | Y | Ride a lift | |
 | M | tap the minimap | | Map | |
+| N | Music & sound menu | | Next track | |
 | P | camera button | | Photo mode: look around, save a picture | |
 | R | ↺ | Back | Restart | |
 | Esc | ☰ | Start | Menu | |
 
 Touch buttons work as a slide: a thumb can move from Jump onto Grab without lifting.
+
+**Music:** the game has none of its own. In *Music & sound*, choose audio files from your device and they
+play as you ride, muffled in the air and back on landing. They never leave your device. Or leave it off
+and play your own music app underneath.
 
 ## Where the mountain comes from
 
@@ -221,8 +226,10 @@ js/controls.js      keyboard, touch and gamepad
 js/hud.js           scores, messages and results on screen
 js/locker.js        the Rider & board screen
 js/map.js           minimap and big map
-js/audio.js         sound effects, all made in code (no audio files)
-js/music.js         the soundtrack, also played by code
+js/audio.js         the sound desk and effects, all made in code (no audio files)
+js/instruments.js   the chimes, knocks and reverb the effects use
+js/music.js         plays your own tracks and shapes them as you ride (RIDE numbers at the top)
+js/tracks.js        the music part of the Music & sound panel
 tools/build_course.py   real elevation data → course files
 tools/topo_contours.py  topo-map contours → tools/traces/whistler-contours.png
 tools/build_lidar.py    lidar survey files → data/whistler-lidar.png (fine ground detail)

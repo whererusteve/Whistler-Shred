@@ -145,6 +145,14 @@ nav button { border: 0; background: none; padding: 5px 0; font: 600 17px var(--d
 .tips { margin: 12px 0; padding: 0; list-style: none; font-size: 14.5px; line-height: 1.4; } .tips li { margin: 7px 0; }
 .credits { font-size: 12px; color: var(--dim); line-height: 1.45; } .credits p { margin: 6px 0; }
 .slider { display: grid; grid-template-columns: 70px 1fr; align-items: center; gap: 12px; margin: 14px 0; font: 600 18px var(--display); }
+#track-pick { display: block; text-align: center; cursor: pointer; position: relative; margin-top: 12px; } #track-pick:focus-within { outline: 3px solid var(--ice); }
+#track-files { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; font-size: 0; }
+#track-now { margin: 12px 0 8px; font: 600 19px/1.2 var(--display); overflow-wrap: anywhere; }
+#track-list { list-style: none; margin: 10px 0; padding: 0; max-height: 170px; overflow: auto; }
+#track-list li { display: flex; gap: 10px; border-top: 1px solid var(--line); }
+#track-list button { border: 0; background: none; padding: 11px 0; font: 600 16px var(--display); color: var(--dim); } #track-list .name { flex: 1; min-width: 0; text-align: left; color: var(--snow); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#track-list .name[aria-current="true"] { color: var(--gold); } #track-note:empty { display: none; }
+.check { display: flex; align-items: center; gap: 10px; margin: 12px 0; font: 600 16px var(--display); } .check input { width: 20px; height: 20px; accent-color: var(--hot); }
 input[type=range] { accent-color: var(--hot); width: 100%; }
 @media (pointer: coarse) { .keys kbd { display: none; } .keys .t { display: inline; } }
 
