@@ -1,4 +1,4 @@
-// Course design: where the stars and jumps go.
+// Course design: where the stars, jumps, rails and race gates go.
 // On a course they follow the line down the mountain; in free ride they are
 // spread over the real open snow (runs and bowls) seen in satellite images.
 // Change the numbers in LAYOUT to reshape things without touching the physics.
@@ -6,15 +6,20 @@ import * as THREE from '../vendor/three.module.min.js';
 import { buildBuildings } from './buildings.js';
 import { TreeField } from './trees.js';
 import { buildLifts } from './lifts.js';
+import { JUMPS, makeKicker, kickerMesh, lipFlags, makeSlide, slideMesh } from './features.js';
 
 export const LAYOUT = {
   starEvery: 85,        // metres between star patterns
   jumpEvery: 300,       // metres between jumps
-  jumpSize: { length: 10, width: 8, height: 1.6 }, // a medium park jump
+  slideOffset: 4.5,     // metres to the side of a course line for rails, boxes and logs
+  gateEvery: 78,        // race: metres between gates...
+  gateSwing: 7,         // ...and how far they swing either side of the line
+  gateWidth: 7,         // metres between a gate's two poles
   clearing: 9,          // metres either side of a course line kept free of trees
   poleEvery: 22,        // metres between boundary poles (open alpine only)
   poleOffset: 20,       // metres from the line to the poles
   freeJumpEvery: 260,   // free ride: at least this far apart
+  freeSlideEvery: 300,  // free ride: at least this far between rails, boxes and logs
   freeStarEvery: 170,   // free ride: grid for star lines (one line per square, if open)
   seed: 7,
 };
@@ -69,65 +74,6 @@ export class Route {
   }
 }
 
-// ---------- Jumps ----------
-function makeKicker(terrain, x, z, dx, dz, size) {
-  const { length: L, width: Wd, height: Hh } = size;
-  const cx = x + dx * L / 2, cz = z + dz * L / 2;
-  // Shaped snow: smooth the run-in, the kicker and the landing.
-  terrain.calm(cx, cz, L + 10);
-  terrain.calm(x + dx * (L + 22), z + dz * (L + 22), 22);
-  const k = {
-    x: cx, z: cz, dx, dz, L, Wd, Hh,
-    r2: (L * L + Wd * Wd) / 4 + 1,
-    height(ox, oz) {
-      const u = ox * dx + oz * dz + L / 2;
-      const w = -ox * dz + oz * dx;
-      if (u < 0 || u > L || Math.abs(w) > Wd / 2) return 0;
-      const t = u / L;
-      return Hh * t * t;
-    },
-  };
-  // Lip position and launch direction, for placing stars in the air.
-  k.lip = { x: x + dx * L, z: z + dz * L };
-  return k;
-}
-
-function kickerMesh(terrain, k) {
-  const pos = [], col = [];
-  const snow = [0.97, 0.98, 1], side = [0.78, 0.84, 0.92], lip = [1, 0.45, 0.12];
-  const NU = 16, NW = 6;
-  const pt = (u, w, top) => {
-    const ox = (u - k.L / 2) * k.dx - w * k.dz;
-    const oz = (u - k.L / 2) * k.dz + w * k.dx;
-    const x = k.x + ox, z = k.z + oz;
-    const g = terrain.terrainHeight(x, z);
-    const t = u / k.L;
-    return [x, top ? g + k.Hh * t * t + 0.03 : g - 0.6, z];
-  };
-  const tri = (a, b, c, color) => { pos.push(...a, ...b, ...c); for (let i = 0; i < 3; i++) col.push(...color); };
-  const quad = (a, b, c, d, color) => { tri(a, b, c, color); tri(b, d, c, color); };
-  for (let i = 0; i < NU; i++) {
-    const u0 = (i / NU) * k.L, u1 = ((i + 1) / NU) * k.L;
-    const color = i >= NU - 1 ? lip : snow;
-    for (let j = 0; j < NW; j++) {
-      const w0 = -k.Wd / 2 + (j / NW) * k.Wd, w1 = -k.Wd / 2 + ((j + 1) / NW) * k.Wd;
-      quad(pt(u0, w0, true), pt(u0, w1, true), pt(u1, w0, true), pt(u1, w1, true), color);
-    }
-    // side walls
-    quad(pt(u0, -k.Wd / 2, false), pt(u0, -k.Wd / 2, true), pt(u1, -k.Wd / 2, false), pt(u1, -k.Wd / 2, true), side);
-    quad(pt(u0, k.Wd / 2, true), pt(u0, k.Wd / 2, false), pt(u1, k.Wd / 2, true), pt(u1, k.Wd / 2, false), side);
-  }
-  for (let j = 0; j < NW; j++) {
-    const w0 = -k.Wd / 2 + (j / NW) * k.Wd, w1 = -k.Wd / 2 + ((j + 1) / NW) * k.Wd;
-    quad(pt(k.L, w0, true), pt(k.L, w1, true), pt(k.L, w0, false), pt(k.L, w1, false), side);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.computeVertexNormals();
-  return new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
-}
-
 // ---------- Stars ----------
 function starGeometry() {
   const shape = new THREE.Shape();
@@ -138,12 +84,12 @@ function starGeometry() {
     if (i === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
   }
   shape.closePath();
-  const g = new THREE.ExtrudeGeometry(shape, { depth: 0.16, bevelEnabled: true, bevelSize: 0.06, bevelThickness: 0.06, bevelSegments: 1 });
+  const g = new THREE.ExtrudeGeometry(shape, { depth: 0.05, bevelEnabled: true, bevelSize: 0.09, bevelThickness: 0.07, bevelSegments: 3 });
   g.center();
   return g;
 }
 
-function placeStars(terrain, route, kickers, rand) {
+function placeStars(terrain, route, kickers, slides, rand) {
   const stars = [];
   const add = (x, z, lift = 1.1) => stars.push({ x, z, y: terrain.groundHeight(x, z) + lift });
   // Step sideways off the line, but never into the trees: a star that would land
@@ -152,7 +98,7 @@ function placeStars(terrain, route, kickers, rand) {
     const q = { x: p.x - p.dz * off, z: p.z + p.dx * off };
     return terrain.forestAt(q.x, q.z) > 0.25 ? { x: p.x, z: p.z } : q;
   };
-  const nearKicker = s => kickers.some(k => Math.abs(k.s - s) < 45);
+  const nearKicker = s => kickers.some(k => Math.abs(k.s - s) < 45) || slides.some(k => k.s - s < 48 && s - k.s < 24);
   const patterns = ['line', 'slalom', 'line', 'zig', 'arc'];
   for (let s = 60; s < route.length - 60; s += LAYOUT.starEvery) {
     if (nearKicker(s)) continue;
@@ -169,7 +115,17 @@ function placeStars(terrain, route, kickers, rand) {
       for (let i = 0; i < 6; i++) { const q = side(route.at(s + i * 4), off); add(q.x, q.z, 1.1 + Math.sin(i / 5 * Math.PI) * 2.6); }
     }
   }
-  return stars.concat(kickerStars(terrain, kickers));
+  return stars.concat(kickerStars(terrain, kickers), slideStars(terrain, slides));
+}
+
+// A trail of stars leading on to each rail, over it and off the end.
+function slideStars(terrain, slides) {
+  const stars = [];
+  for (const r of slides) for (let s = -14; s <= r.len + 4; s += s < 0 ? 4.5 : 3) {
+    const x = r.a.x + r.dir.x * s, z = r.a.z + r.dir.z * s, on = s >= 0 && s <= r.len;
+    stars.push({ x, z, y: (on ? r.a.y + (r.b.y - r.a.y) * s / r.len : terrain.groundHeight(x, z)) + 1.1 });
+  }
+  return stars;
 }
 
 // Stars on the approach to each jump and in the air along a typical flight path.
@@ -214,9 +170,10 @@ function fallLine(terrain, x, z) {
   return { dx: n.x / d, dz: n.z / d, deg: Math.acos(Math.min(1, n.y)) * 180 / Math.PI };
 }
 
-function freeKickers(terrain, rand, buildings) {
-  const spots = [];
-  const step = 140;
+// Scatter features over open snow that's gentle enough: a random spot in each
+// square, kept if the run-in and landing are clear and nothing else is close.
+function scatter(terrain, rand, buildings, { every, minDeg, maxDeg, room, taken = [] }) {
+  const spots = [], step = 140;
   for (let z = step / 2; z < terrain.sizeZ; z += step) {
     for (let x = step / 2; x < terrain.sizeX; x += step) {
       const px = x + (rand() - 0.5) * step * 0.8, pz = z + (rand() - 0.5) * step * 0.8;
@@ -225,17 +182,46 @@ function freeKickers(terrain, rand, buildings) {
   }
   spots.sort((a, b) => a[2] - b[2]);
   const out = [];
-  for (const [x, z] of spots) {
+  for (const [x, z, pick] of spots) {
     const elev = terrain.terrainHeight(x, z) + terrain.base;
     if (elev > 2050) continue;
     const f = fallLine(terrain, x, z);
-    if (f.deg < 8 || f.deg > 22) continue;
-    if (!openSnow(terrain, x, z, 22) || !openSnow(terrain, x + f.dx * 40, z + f.dz * 40, 18)) continue;
+    if (f.deg < minDeg || f.deg > maxDeg) continue;
+    if (!openSnow(terrain, x, z, room) || !openSnow(terrain, x + f.dx * 40, z + f.dz * 40, room - 4)) continue;
     if (!buildings.clear(x, z, 30)) continue;
-    if (out.some(k => (k.x - x) ** 2 + (k.z - z) ** 2 < LAYOUT.freeJumpEvery ** 2)) continue;
-    out.push({ x, z, dx: f.dx, dz: f.dz });
+    if (out.some(k => (k.x - x) ** 2 + (k.z - z) ** 2 < every ** 2)) continue;
+    if (taken.some(k => (k.x - x) ** 2 + (k.z - z) ** 2 < 70 ** 2)) continue;
+    out.push({ x, z, dx: f.dx, dz: f.dz, deg: f.deg, pick });
   }
   return out;
+}
+
+// The terrain park: follows the open run below the Emerald chair, where
+// Whistler Mountain's real Habitat park is. The features are our own.
+const PARK = ['S', 'box', 'M', 'rail', 'M', 'box', 'L', 'rail', 'L'];
+function parkLine(terrain, buildings) {
+  const top = (terrain.meta.spawns || []).find(s => /Emerald/.test(s.name));
+  if (!top) return null;
+  // Try setting off in different directions; keep the line with the steadiest, widest slope.
+  let best = null;
+  for (let a = 0; a < 24; a++) {
+    let x = top.x + Math.cos(a / 24 * Math.PI * 2) * 70, z = top.z + Math.sin(a / 24 * Math.PI * 2) * 70, dx = 0, dz = 0, score = 0;
+    const pts = [];
+    for (let i = 0; i < 180; i++) {
+      const f = fallLine(terrain, x, z);
+      dx = dx * 0.93 + f.dx * 0.07; dz = dz * 0.93 + f.dz * 0.07;
+      // lean away from trees at the edges of the run
+      for (const side of [-1, 1]) if (terrain.forestAt(x - dz * side * 24, z + dx * side * 24) > 0.15) { dx += dz * side * 0.05; dz -= dx * side * 0.05; }
+      const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+      x += dx * 4; z += dz * 4;
+      if (terrain.forestAt(x, z) > 0.1 || !buildings.clear(x, z, 14)) break;
+      const drop = (terrain.terrainHeight(x, z) - terrain.terrainHeight(x + dx * 24, z + dz * 24)) / 24;
+      score += (drop > 0.10 && drop < 0.36 ? 1 : drop < 0.04 ? -3 : -0.5) + (openSnow(terrain, x, z, 16) ? 0.5 : 0);
+      pts.push([x, z]);
+    }
+    if (pts.length > 60 && (!best || score > best.score)) best = { score, pts };
+  }
+  return best && best.pts;
 }
 
 function freeStars(terrain, rand, buildings) {
@@ -322,6 +308,56 @@ function gate(terrain, p, text, bg) {
   return group;
 }
 
+// ---------- Race gates ----------
+// Giant-slalom gates that swing either side of the course line, red then blue.
+// Each is a line you must cross between its two poles.
+function placeGates(terrain, route, kickers, slides) {
+  const gates = [];
+  let side = 1;
+  for (let s = 90; s < route.length - 90; s += LAYOUT.gateEvery) {
+    let at = s;
+    // Keep gates off jumps, rails and their landings.
+    for (const k of [...kickers, ...slides]) if (at > k.s - 14 && at < k.s + 46) at = k.s + 48;
+    if (gates.length && at - gates[gates.length - 1].s < 45) continue;
+    if (at > route.length - 80) break;
+    const p = route.at(at), swing = LAYOUT.gateSwing * side, half = LAYOUT.gateWidth / 2;
+    let x = p.x - p.dz * swing, z = p.z + p.dx * swing;
+    if (terrain.forestAt(x, z) > 0.2) { x = p.x; z = p.z; }
+    const poles = [-1, 1].map(e => ({ x: x - p.dz * e * half, z: z + p.dx * e * half }));
+    gates.push({ s: at, x, z, dx: p.dx, dz: p.dz, half, poles, red: side > 0 });
+    side = -side;
+  }
+  return gates;
+}
+function gateMeshes(terrain, gates) {
+  const pole = new THREE.CylinderGeometry(0.022, 0.026, 1.9, 6); pole.translate(0, 0.95, 0);
+  const panel = new THREE.PlaneGeometry(1.1, 0.7, 6, 1); panel.translate(0.57, 1.45, 0);
+  const n = Math.max(1, gates.length * 2), group = new THREE.Group();
+  const lam = () => new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, emissive: 0xffffff, emissiveIntensity: 0.0 });
+  const poles = new THREE.InstancedMesh(pole, lam(), n), flags = new THREE.InstancedMesh(panel, lam(), n);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1), c = new THREE.Color();
+  let i = 0;
+  for (const g of gates) for (const e of [0, 1]) {
+    const p = g.poles[e], yaw = Math.atan2(g.dx, g.dz) + (e ? 0 : Math.PI);      // panels reach outwards
+    m.compose(new THREE.Vector3(p.x, terrain.groundHeight(p.x, p.z) - 0.1, p.z), q.setFromAxisAngle(up, yaw), one);
+    poles.setMatrixAt(i, m); flags.setMatrixAt(i, m);
+    c.set(g.red ? 0xe11d2e : 0x1551d6); poles.setColorAt(i, c); flags.setColorAt(i++, c);
+  }
+  poles.count = flags.count = i;
+  poles.computeBoundingSphere(); flags.computeBoundingSphere();
+  group.add(poles, flags);
+  // A floating arrow over the gate you're heading for.
+  const cone = new THREE.ConeGeometry(0.62, 1.05, 4); cone.rotateX(Math.PI);
+  const arrow = new THREE.Mesh(cone, new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  group.add(arrow);
+  group.userData.point = (g, t) => {
+    arrow.visible = !!g; if (!g) return;
+    arrow.position.set(g.x, terrain.groundHeight(g.x, g.z) + 3.5 + Math.sin(t * 5) * 0.18, g.z); arrow.rotation.y = t * 2;
+    arrow.material.color.set(g.red ? 0xff3b45 : 0x2f7bff);
+  };
+  return group;
+}
+
 // ---------- Put it all together ----------
 export function buildCourse(terrain, scene) {
   const rand = rng(LAYOUT.seed);
@@ -330,36 +366,81 @@ export function buildCourse(terrain, scene) {
   const buildings = buildBuildings(terrain, scene);
   const lifts = buildLifts(terrain, scene);
 
-  // Jumps: on a course, along the line where the slope is friendly;
+  // Jumps and slides: on a course, along the line where the slope is friendly;
   // in free ride, on open snow all over the mountain.
-  const kickers = [];
-  const addKicker = (x, z, dx, dz, s) => {
-    const k = makeKicker(terrain, x, z, dx, dz, LAYOUT.jumpSize);
+  const kickers = [], slides = [], props = [];     // props: { mesh, x, z, far } so distant ones can be left out
+  const addKicker = (x, z, dx, dz, s, size = 'M') => {
+    const k = makeKicker(terrain, x, z, dx, dz, JUMPS[size]);
     k.s = s;
     kickers.push(k);
     terrain.bumps.push(k);
-    scene.add(kickerMesh(terrain, k));
+    const mesh = kickerMesh(terrain, k);
+    scene.add(mesh); props.push({ mesh, x: k.x, z: k.z, far: 700 });
   };
+  const addSlide = (x, z, dx, dz, s, kind) => {
+    const r = makeSlide(terrain, x, z, dx, dz, kind);
+    r.s = s;
+    slides.push(r);
+    const mesh = slideMesh(terrain, r, slides.length);
+    scene.add(mesh); props.push({ mesh, x: r.x, z: r.z, far: 380 });
+  };
+  let parkSpawn = null;
   if (route) {
+    const steep = (p, far) => Math.atan2(terrain.terrainHeight(p.x, p.z) - terrain.terrainHeight(p.x + p.dx * far, p.z + p.dz * far), far) * 180 / Math.PI;
+    let n = 0;
     for (let s = 220; s < route.length - 200; s += LAYOUT.jumpEvery) {
       for (let tryS = s; tryS < s + 120; tryS += 12) {
-        const p = route.at(tryS);
-        const a = terrain.terrainHeight(p.x, p.z);
-        const b = terrain.terrainHeight(p.x + p.dx * 40, p.z + p.dz * 40);
-        const deg = Math.atan2(a - b, 40) * 180 / Math.PI;
+        const p = route.at(tryS), deg = steep(p, 40);
         if (deg < 7 || deg > 26) continue;
-        addKicker(p.x, p.z, p.dx, p.dz, tryS);
+        addKicker(p.x, p.z, p.dx, p.dz, tryS, ['M', 'S', 'L'][n++ % 3]);
+        break;
+      }
+    }
+    // Between the jumps, something to slide, a few metres off the line.
+    n = 0;
+    for (let s = 370; s < route.length - 160; s += LAYOUT.jumpEvery) {
+      for (let tryS = s - 30; tryS < s + 60; tryS += 10) {
+        const p = route.at(tryS), deg = steep(p, 24), off = LAYOUT.slideOffset * (n % 2 ? 1 : -1);
+        const x = p.x - p.dz * off, z = p.z + p.dx * off;
+        if (deg < 5 || deg > 20 || terrain.forestAt(x, z) > 0.2 || kickers.some(k => tryS > k.s - 34 && tryS < k.s + 60)) continue;
+        const woods = Math.max(terrain.forestAt(p.x - p.dz * 26, p.z + p.dx * 26), terrain.forestAt(p.x + p.dz * 26, p.z - p.dx * 26)) > 0.4;
+        addSlide(x, z, p.dx, p.dz, tryS, woods && n % 2 === 0 ? 'log' : n % 3 === 1 ? 'rail' : 'box');
+        n++;
         break;
       }
     }
   } else {
-    for (const k of freeKickers(terrain, rand, buildings)) addKicker(k.x, k.z, k.dx, k.dz, 0);
+    const park = parkLine(terrain, buildings);
+    if (park) {
+      let i = 8;
+      for (const kind of PARK) {
+        if (i + 12 >= park.length) break;
+        const [x, z] = park[i], [x2, z2] = park[i + 6], d = Math.hypot(x2 - x, z2 - z);
+        if (JUMPS[kind]) { addKicker(x, z, (x2 - x) / d, (z2 - z) / d, 0, kind); i += kind === 'L' ? 19 : 16; }
+        else { addSlide(x, z, (x2 - x) / d, (z2 - z) / d, 0, kind); i += 12; }
+      }
+      const [x0, z0] = park[0], [x1, z1] = park[6];
+      parkSpawn = { name: 'Terrain park (below Emerald)', x: x0, z: z0, dx: x1 - x0, dz: z1 - z0 };
+    }
+    const inPark = [...kickers, ...slides].map(k => ({ x: k.x, z: k.z }));
+    for (const k of scatter(terrain, rand, buildings, { every: LAYOUT.freeJumpEvery, minDeg: 8, maxDeg: 22, room: 22, taken: inPark })) {
+      addKicker(k.x, k.z, k.dx, k.dz, 0, k.pick < 0.3 ? 'S' : k.pick < 0.72 ? 'M' : 'L');
+    }
+    for (const k of scatter(terrain, rand, buildings, { every: LAYOUT.freeSlideEvery, minDeg: 5, maxDeg: 18, room: 15, taken: kickers })) {
+      addSlide(k.x, k.z, k.dx, k.dz, 0, openSnow(terrain, k.x, k.z, 34) ? (k.pick < 0.5 ? 'box' : 'rail') : 'log');
+    }
   }
+  scene.add(lipFlags(terrain, kickers));
+  const gates = route ? placeGates(terrain, route, kickers, slides) : [];
+  const gateGroup = gateMeshes(terrain, gates);
+  gateGroup.visible = false;
+  scene.add(gateGroup);
 
-  const stars = (route ? placeStars(terrain, route, kickers, rand) : freeStars(terrain, rand, buildings).concat(kickerStars(terrain, kickers)))
+  const stars = (route ? placeStars(terrain, route, kickers, slides, rand)
+    : freeStars(terrain, rand, buildings).concat(kickerStars(terrain, kickers), slideStars(terrain, slides)))
     .filter(st => !buildings.hit(st.x, st.z, st.y, 2));
   const starMesh = new THREE.InstancedMesh(starGeometry(),
-    new THREE.MeshLambertMaterial({ color: 0xffd23a, emissive: 0xb07800 }), Math.max(1, stars.length));
+    new THREE.MeshStandardMaterial({ color: 0xffc21a, emissive: 0xc07400, emissiveIntensity: 0.75, metalness: 0.25, roughness: 0.3 }), Math.max(1, stars.length));
   starMesh.count = stars.length;
   starMesh.frustumCulled = false;
   scene.add(starMesh);
@@ -393,7 +474,7 @@ export function buildCourse(terrain, scene) {
   });
   const keepClear = (x, z) =>
     !buildings.clear(x, z, 2) || nearLift(x, z) ||
-    kickers.some(k => (k.x - x) ** 2 + (k.z - z) ** 2 < 30 * 30) ||
+    kickers.some(k => (k.x - x) ** 2 + (k.z - z) ** 2 < 30 * 30) || slides.some(k => (k.x - x) ** 2 + (k.z - z) ** 2 < 17 * 17) ||
     (route && nearLine(x, z, LAYOUT.clearing));
   const trees = new TreeField(terrain, scene, keepClear);
 
@@ -407,8 +488,10 @@ export function buildCourse(terrain, scene) {
   }
 
   return {
-    free, route, kickers, stars, starMesh, trees, buildings, lifts, start, end,
-    spawns: terrain.meta.spawns || [],
+    free, route, kickers, slides, gates, gateGroup, stars, starMesh, trees, buildings, lifts, start, end,
+    spawns: parkSpawn ? [...terrain.meta.spawns, parkSpawn] : terrain.meta.spawns || [],
     treesNear: (x, z) => trees.near(x, z),
+    // Jumps and rails too far off to make out aren't drawn.
+    hideFar(x, z) { for (const p of props) p.mesh.visible = (p.x - x) ** 2 + (p.z - z) ** 2 < p.far ** 2; },
   };
 }

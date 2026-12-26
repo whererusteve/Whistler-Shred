@@ -1,5 +1,5 @@
-// How the mountain looks: sunlight and shadows, the sky, the snow surface,
-// and the track your board leaves. Nothing here changes how the game plays.
+// How the mountain looks: the weather, sunlight and shadows, the sky, the snow
+// surface, and the track your board leaves. (Flying snow and sparkles: fx.js.) Nothing here changes how the game plays.
 //
 // The main ideas, in plain words:
 //  - The sun sits in one fixed place (SUN). When the mountain loads we work out,
@@ -22,11 +22,28 @@ export const QUALITY = LOW
   ? { pixelRatio: 1.5, viewDistance: 6000, shadowSize: 1024, shadowReach: 60, maxTrees: 9000, backdropStep: 2, patchStep: 2, patchCells: 128 }
   : { pixelRatio: 2, viewDistance: 14000, shadowSize: 2048, shadowReach: 95, maxTrees: 14000, backdropStep: 1, patchStep: 1.5, patchCells: 256 };
 
-// ---------- The sun ----------
-// Direction towards the sun. x = east, y = up, z = south: a mid-morning winter
-// sun in the south-east, low enough for long shadows.
-export const SUN = new THREE.Vector3(0.66, 0.5, 0.56).normalize();
-export const HAZE = new THREE.Color(0xb9d2ea);       // colour of distant air (and the horizon)
+// ---------- The weather ----------
+// Three days on the mountain. Pick one on the start screen (it's remembered), or
+// with ?sky=golden in the address. The mountain's shadows are worked out for the
+// chosen sun while it loads, so changing the weather reloads the page.
+//   sun: direction towards it (x = east, y = up, z = south)
+//   air: how thick the haze is; 1 = a clear day, 40 = you can see a few hundred metres
+//   cover: how thick the high cloud is   overcast: 0 = blue sky, 1 = solid cloud
+//   snow: how hard it's snowing
+export const SKIES = {
+  bluebird: { name: 'Bluebird morning', sun: [0.66, 0.5, 0.56], sunColor: 0xfff0d8, sunPower: 5.2, skyColor: 0x8fb8ff, bounce: 0xd9e2f0, skyPower: 1.75,
+    haze: 0xb9d2ea, glow: [0.74, 0.77, 0.80], air: 1, zenith: [[0.025, 0.15, 0.64], [0.07, 0.28, 0.80]], clouds: [1.0, 1.05, 1.12], cover: 0.40, overcast: 0, snow: 0, exposure: 1.05 },
+  golden: { name: 'Golden hour', sun: [-0.80, 0.36, 0.30], sunColor: 0xffb070, sunPower: 5.6, skyColor: 0x8ea6ee, bounce: 0xe8cfc4, skyPower: 1.45,
+    haze: 0xb9b3cc, glow: [0.92, 0.68, 0.52], air: 1.2, zenith: [[0.05, 0.13, 0.46], [0.30, 0.34, 0.62]], clouds: [1.15, 0.72, 0.55], cover: 0.7, overcast: 0, warm: 2.6, snow: 0, exposure: 1.08 },
+  storm: { name: 'Storm day', sun: [0.40, 0.75, 0.50], sunColor: 0xeef3fa, sunPower: 1.5, skyColor: 0xc4d0e0, bounce: 0xc9d2de, skyPower: 2.9,
+    haze: 0xb4c0cc, glow: [0.52, 0.57, 0.63], air: 20, zenith: [[0.36, 0.41, 0.48], [0.42, 0.47, 0.54]], clouds: [0.55, 0.60, 0.67], cover: 0.75, overcast: 1, snow: 1, exposure: 1.02 },
+};
+let skyId = new URLSearchParams(location.search).get('sky');
+try { skyId ||= localStorage.getItem('peakrush.sky'); } catch { /* private mode: fine */ }
+export const SKY_ID = SKIES[skyId] ? skyId : 'bluebird';
+export const SKY = SKIES[SKY_ID];
+export const SUN = new THREE.Vector3(...SKY.sun).normalize();
+export const HAZE = new THREE.Color(SKY.haze);       // colour of distant air (and the horizon)
 const CANOPY = 24;                                   // metres: how tall the forest is for shadows
 
 // ---------- Noise ----------
@@ -91,6 +108,7 @@ const noise = () => (_noise ||= noiseTexture());
 export const EARTH = 6371000 * 1.15;   // radius, with the usual allowance for light bending in air
 const lin = c => new THREE.Color(c);   // three.js stores colours as linear light
 const glsl = v => `vec3(${v.x.toFixed(5)}, ${v.y.toFixed(5)}, ${v.z.toFixed(5)})`;
+const arr = a => `vec3(${a.map(v => v.toFixed(4)).join(', ')})`;
 function airGLSL(base) {
   const h = lin(HAZE);
   return `
@@ -103,7 +121,7 @@ function airGLSL(base) {
     // Colour of the glowing air looking in direction dir: brighter towards the sun.
     vec3 airLight(vec3 dir) {
       float s = max(dot(dir, AIR_SUN), 0.0);
-      return AIR_HORIZON * (1.0 + vec3(0.55, 0.45, 0.32) * (0.9 * pow(s, 5.0) + 0.7 * pow(s, 40.0)));
+      return AIR_HORIZON * (1.0 + ${SKY.warm ? 'vec3(0.62, 0.30, 0.02)' : 'vec3(0.55, 0.45, 0.32)'} * ${((SKY.warm || 1) * (1 - SKY.overcast)).toFixed(2)} * (0.9 * pow(s, ${SKY.warm ? '2.0' : '5.0'}) + 0.7 * pow(s, 40.0)));
     }
     // Metres of sea-level-thick air between two heights, d metres apart.
     float airDepth(float h0, float h1, float d, float scale) {
@@ -121,8 +139,8 @@ function airGLSL(base) {
       vec3 tau = tauR + tauM, t = exp(-tau);
       // Haze glows white-grey, brightest around the sun; the air itself glows blue.
       float s = max(dot(dir, AIR_SUN), 0.0);
-      vec3 mie = vec3(0.74, 0.77, 0.80) * (0.8 + 1.6 * pow(s, 8.0));
-      vec3 glow = (tauR * mix(airLight(dir), vec3(0.62, 0.68, 0.76), 0.3) + tauM * mie) / max(tau, vec3(1e-6));
+      vec3 mie = ${arr(SKY.glow)} * (0.8 + ${(1.6 * (1 - SKY.overcast)).toFixed(2)} * pow(s, 8.0));
+      vec3 glow = (tauR * mix(airLight(dir), ${arr(SKY.glow)} * 0.9, 0.3) + tauM * mie) / max(tau, vec3(1e-6));
       return col * t + glow * (1.0 - t);
     }`;
 }
@@ -178,17 +196,17 @@ export function makeSky() {
         float up = max(d.y, 0.0);
         float sd = max(dot(d, sunDir), 0.0);
         // Blue deepens overhead and away from the sun; a pale band hugs the horizon.
-        vec3 zenith = mix(vec3(0.07, 0.22, 0.58), vec3(0.13, 0.32, 0.68), sd);
-        vec3 col = mix(airLight(d), zenith, pow(up, 0.5));
+        vec3 zenith = mix(${arr(SKY.zenith[0])}, ${arr(SKY.zenith[1])}, sd);
+        vec3 col = mix(airLight(d), zenith, pow(up, ${SKY.overcast ? '0.5' : '0.34'}));
         // Sun: wide warm glow, tight glow, then the disc itself.
-        col += vec3(1.0, 0.86, 0.66) * (pow(sd, 60.0) * 0.25 + pow(sd, 900.0) * 1.2) * smoothstep(-0.05, 0.02, d.y);
-        col += vec3(1.0, 0.97, 0.90) * smoothstep(0.99955, 0.9998, sd) * 30.0;
+        col += ${(1 - SKY.overcast).toFixed(2)} * vec3(1.0, 0.86, 0.66) * (pow(sd, 60.0) * 0.25 + pow(sd, 900.0) * 1.2) * smoothstep(-0.05, 0.02, d.y);
+        col += ${(1 - SKY.overcast).toFixed(2)} * vec3(1.0, 0.97, 0.90) * smoothstep(0.99955, 0.9998, sd) * 30.0;
         // High thin cloud, drifting slowly.
         vec2 p = d.xz / (up + 0.22);
         float c = texture2D(noiseMap, p * 0.11 + vec2(time * 0.0016, 0.0)).r * 0.65
                 + texture2D(noiseMap, p * 0.31 - vec2(0.0, time * 0.0022)).g * 0.35;
-        float cloud = smoothstep(0.50, 0.80, c) * smoothstep(0.03, 0.30, d.y) * 0.75;
-        vec3 cloudCol = mix(vec3(0.80, 0.86, 0.95), vec3(1.0, 0.98, 0.94), smoothstep(0.55, 0.9, c) * 0.5 + pow(sd, 4.0) * 0.5);
+        float cloud = smoothstep(${SKY.overcast ? '0.30, 0.70' : '0.54, 0.86'}, c) * smoothstep(0.03, 0.30, d.y) * ${SKY.cover.toFixed(2)};
+        vec3 cloudCol = mix(${arr(SKY.clouds)}, ${arr(SKY.clouds)} * 0.5 + 0.5, smoothstep(0.55, 0.9, c) * 0.5 + pow(sd, 4.0) * 0.5);
         col = mix(col, cloudCol, cloud);
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
@@ -439,9 +457,9 @@ function groundMaterial(baked, photo, patchU, detail) {
 // ---------- Lights and real-time shadows ----------
 export function makeLights(scene, renderer) {
   // Sky light is blue, so shadows on snow are blue; snow bounces light back up.
-  const skyLight = new THREE.HemisphereLight(0x8fb8ff, 0xd9e2f0, 1.75);
+  const skyLight = new THREE.HemisphereLight(SKY.skyColor, SKY.bounce, SKY.skyPower);
   scene.add(skyLight);
-  const sun = new THREE.DirectionalLight(0xfff0d8, 5.2);
+  const sun = new THREE.DirectionalLight(SKY.sunColor, SKY.sunPower);
   sun.castShadow = true;
   const R = QUALITY.shadowReach, s = sun.shadow;
   s.mapSize.set(QUALITY.shadowSize, QUALITY.shadowSize);
@@ -475,76 +493,6 @@ export function shadows(root, cast = true, receive = true) {
   });
 }
 
-// ---------- Snow spray ----------
-// Soft puffs that grow and fade as they fly.
-export class Spray {
-  constructor(scene, count = 500) {
-    this.n = count;
-    this.pos = new Float32Array(count * 3).fill(-1e5);
-    this.vel = new Float32Array(count * 3);
-    this.life = new Float32Array(count);        // 1 = just thrown, 0 = gone
-    this.rate = new Float32Array(count).fill(1);
-    this.next = 0; this.acc = 0;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
-    g.setAttribute('life', new THREE.BufferAttribute(this.life, 1));
-    this.points = new THREE.Points(g, new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false,
-      uniforms: { scale: { value: 600 } },
-      vertexShader: `
-        attribute float life; uniform float scale; varying float vLife;
-        void main() {
-          vLife = life;
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = scale * (0.25 + 0.75 * (1.0 - life)) / max(0.5, -mv.z);
-          gl_Position = projectionMatrix * mv;
-        }`,
-      fragmentShader: `
-        varying float vLife;
-        void main() {
-          float r = length(gl_PointCoord - 0.5) * 2.0;
-          float a = (1.0 - smoothstep(0.1, 1.0, r)) * smoothstep(0.0, 0.5, vLife) * 0.42;
-          gl_FragColor = vec4(vec3(1.3, 1.35, 1.45), a);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }`,
-    }));
-    this.points.frustumCulled = false;
-    scene.add(this.points);
-  }
-  setSize(h) { this.points.material.uniforms.scale.value = h * 0.5; }
-  emit(p, v, amount, dt) {
-    this.acc += amount * 320 * dt;
-    while (this.acc > 1) {
-      this.acc--;
-      const i = this.next = (this.next + 1) % this.n;
-      this.pos[i * 3] = p.x + (Math.random() - 0.5) * 0.8;
-      this.pos[i * 3 + 1] = p.y + 0.1;
-      this.pos[i * 3 + 2] = p.z + (Math.random() - 0.5) * 0.8;
-      this.vel[i * 3] = v.x * 0.4 + (Math.random() - 0.5) * 3.2;
-      this.vel[i * 3 + 1] = 1.2 + Math.random() * 2.6;
-      this.vel[i * 3 + 2] = v.z * 0.4 + (Math.random() - 0.5) * 3.2;
-      this.life[i] = 1;
-      this.rate[i] = 1 / (0.5 + Math.random() * 0.6);
-    }
-  }
-  update(dt) {
-    for (let i = 0; i < this.n; i++) {
-      if (this.life[i] <= 0) continue;
-      this.life[i] -= dt * this.rate[i];
-      if (this.life[i] <= 0) { this.pos[i * 3 + 1] = -1e5; continue; }
-      const drag = Math.exp(-1.6 * dt);
-      this.vel[i * 3] *= drag; this.vel[i * 3 + 2] *= drag;
-      this.vel[i * 3 + 1] -= 5 * dt;
-      this.pos[i * 3] += this.vel[i * 3] * dt;
-      this.pos[i * 3 + 1] += this.vel[i * 3 + 1] * dt;
-      this.pos[i * 3 + 2] += this.vel[i * 3 + 2] * dt;
-    }
-    this.points.geometry.attributes.position.needsUpdate = true;
-    this.points.geometry.attributes.life.needsUpdate = true;
-  }
-}
-
 // ---------- Board track ----------
 // A ribbon pressed into the snow behind the board. The newest piece is at the
 // end of the list; older pieces fade out.
@@ -561,8 +509,15 @@ export class Trail {
     g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
     g.setAttribute('color', new THREE.BufferAttribute(this.col, 4));
     g.setIndex(idx);
+    // Across the track: a deeper line where each edge bit, shallower between.
+    const c = document.createElement('canvas'); c.width = 64; c.height = 1;
+    const cx = c.getContext('2d'), img = cx.createImageData(64, 1);
+    for (let i = 0; i < 64; i++) { const u = Math.abs(i / 63 * 2 - 1), a = u > 0.94 ? (1 - u) / 0.06 : 0.42 + 0.58 * Math.max(0, (u - 0.66) / 0.28) ** 2; img.data.set([255, 255, 255, 255 * a], i * 4); }
+    cx.putImageData(img, 0, 0);
+    const uv = new Float32Array(pieces * 4); for (let i = 0; i < pieces; i++) uv.set([0, 0.5, 1, 0.5], i * 4);
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     this.mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
-      vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      map: new THREE.CanvasTexture(c), vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
     }));
     this.mesh.frustumCulled = false;
@@ -595,7 +550,7 @@ export class Trail {
     const n = this.n, c = this.col;
     for (let i = 0; i < n; i++) {
       // A piece is drawn only if both its ends are on the snow.
-      const a = this.on[i] * (i + 1 < n ? this.on[i + 1] || this.on[i] : 1) * Math.min(1, i / (n * 0.6)) * 0.24;
+      const a = this.on[i] * (i + 1 < n ? this.on[i + 1] || this.on[i] : 1) * Math.min(1, i / (n * 0.6)) * 0.36;
       for (let k = 0; k < 2; k++) {
         const o = (i * 2 + k) * 4;
         c[o] = 0.10; c[o + 1] = 0.15; c[o + 2] = 0.28; c[o + 3] = this.on[i] ? a : 0;
